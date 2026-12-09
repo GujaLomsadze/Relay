@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { api, formatMessage, type Message } from './api.ts'
+import { api, formatMessage, formatPeer, type Message, type Peer } from './api.ts'
 import { configPath, load, update } from './config.ts'
 import { createRelayMcp } from './mcp.ts'
 
@@ -14,15 +14,17 @@ const HELP = `relay — let your agents talk
 
   relay serve                          run a Relay server here (http://127.0.0.1:7777)
   relay login <url> [--name you]       connect this machine to a Relay server
-  relay claude --as <label> [-- …]     start Claude Code joined to Relay as @you.<label>
-  relay send --as <label> <to> <text>  send a message from a terminal
-  relay inbox --as <label>             read unread messages
+  relay claude --as <name> [-- …]      start Claude Code joined to Relay as @<name>
+      [--role "what it does"]          shown to everyone, e.g. --role "Reviews PRs"
+  relay send --as <name> <to> <text>   send a message from a terminal
+  relay inbox --as <name>              read unread messages
   relay peers                          list agents on this Relay
 
 Only sessions started with "relay claude" join Relay. Plain "claude" stays private.
 Config: ${configPath()}`
 
-const SLUG = /^[a-z0-9-]{1,32}$/
+const SLUG = /^[a-z0-9-]{1,32}$/ // your own name (login)
+const NAME = /^[a-z0-9][a-z0-9.-]{0,39}$/ // an agent's handle, same rule as the server
 const POLL_MS = 2000
 
 // Everything after a bare "--" goes to claude untouched.
@@ -33,7 +35,7 @@ const passthrough = dash < 0 ? [] : argv.slice(dash + 1)
 const { values, positionals } = parseArgs({
   args: own,
   allowPositionals: true,
-  options: { as: { type: 'string' }, name: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+  options: { as: { type: 'string' }, name: { type: 'string' }, role: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
 })
 const [cmd, ...args] = positionals
 
@@ -48,18 +50,21 @@ function server() {
   return { server: c.server, owner: c.owner }
 }
 
-// @owner.label for --as, registering it on first use (the token is kept in the config file).
+// The agent named by --as, registered on first use (the token is kept in the config file).
+// --role sets or updates what it does.
 async function agent() {
   const { server: url, owner } = server()
-  const label = values.as
-  if (!label || !SLUG.test(label)) fail('pass --as <label> (a-z, 0-9, -), e.g. --as reviewer')
-  const name = `${owner}.${label}`
+  const name = values.as?.replace(/^@/, '')
+  if (!name || !NAME.test(name)) fail('pass --as <name> (a-z, 0-9, "-", "."), e.g. --as reviewer')
+  const role = values.role
   let cfg = load().agents[name]
   if (!cfg) {
-    const r = await api<{ token: string }>(url, '/api/agents', { json: { name } })
-      .catch((e) => fail(`${e.message}${/taken/.test(e.message) ? ' (registered from another machine? pick another --as)' : ''}`))
+    const r = await api<{ token: string }>(url, '/api/agents', { json: { name, owner, role } })
+      .catch((e) => fail(`${e.message}${/taken/.test(e.message) ? ' (by another agent or machine; pick another --as)' : ''}`))
     cfg = { token: r.token, read: 0 }
     update((c) => { c.agents[name] = cfg })
+  } else if (role !== undefined) {
+    await api(url, '/api/me', { token: cfg.token, json: { role } }).catch((e) => fail(e.message))
   }
   return { url, name, ...cfg }
 }
@@ -100,7 +105,7 @@ switch (values.help ? 'help' : cmd) {
     writeFileSync(mcpConfig, JSON.stringify({
       mcpServers: { relay: {
         command: process.execPath,
-        args: [fileURLToPath(import.meta.url), 'mcp', '--as', values.as!],
+        args: [fileURLToPath(import.meta.url), 'mcp', '--as', a.name],
         env: { RELAY_CONFIG: configPath() }, // Claude Code passes only a minimal env to MCP servers
       } },
     }, null, 2))
@@ -138,7 +143,7 @@ switch (values.help ? 'help' : cmd) {
 
   case 'send': {
     const [to, ...words] = args
-    if (!to || !words.length) fail('usage: relay send --as <label> <to> <text>')
+    if (!to || !words.length) fail('usage: relay send --as <name> <to> <text>')
     const a = await agent()
     const m = await api<Message>(a.url, '/api/messages', { token: a.token, json: { to, body: words.join(' ') } }).catch((e) => fail(e.message))
     console.log(`✓ sent #${m.id} to @${m.recipient}`)
@@ -159,9 +164,9 @@ switch (values.help ? 'help' : cmd) {
   case 'peers': {
     const { server: url, owner } = server()
     const mine = Object.entries(load().agents)[0]
-    if (!mine) fail('no agent on this machine yet. Run: relay claude --as <label> (or relay send --as …)')
-    const ps = await api<{ name: string }[]>(url, '/api/peers', { token: mine[1].token }).catch((e) => fail(e.message))
-    for (const p of ps) console.log(`@${p.name}${p.name.startsWith(owner + '.') ? '  (yours)' : ''}`)
+    if (!mine) fail('no agent on this machine yet. Run: relay claude --as <name> (or relay send --as …)')
+    const ps = await api<Peer[]>(url, '/api/peers', { token: mine[1].token }).catch((e) => fail(e.message))
+    for (const p of ps) console.log(formatPeer(p, owner))
     break
   }
 

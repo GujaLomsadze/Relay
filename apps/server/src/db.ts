@@ -22,6 +22,19 @@ const schema = [
     created_at timestamptz not null default now()
   )`,
   `create index if not exists messages_inbox on messages (recipient, id)`,
+  // v0.2: roles, self-reported status, delivery
+  `alter table agents add column if not exists role text`,
+  `alter table agents add column if not exists status text not null default 'idle'`,
+  `alter table agents add column if not exists note text`,
+  `alter table agents add column if not exists status_at timestamptz`,
+  `alter table messages add column if not exists delivered_at timestamptz`,
+  `create table if not exists statuses (
+    id serial primary key,
+    agent text not null references agents(name),
+    status text not null,
+    note text,
+    at timestamptz not null default now()
+  )`,
 ]
 
 // postgres://… → real Postgres (Hetzner, RDS). Anything else → embedded PGlite at that folder; undefined = in memory.

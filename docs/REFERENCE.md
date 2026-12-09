@@ -5,16 +5,18 @@
 Only sessions started with `relay claude` join Relay. Plain `claude` is untouched, and nothing
 is added to your global Claude config.
 
-`relay claude --as reviewer -- <claude args>` registers `@<you>.reviewer` on first use, then runs
+`relay claude --as reviewer [--role "Reviews PRs"] -- <claude args>` registers `@reviewer` on first use
+(names are first come, first served; your login name is shown as "via you"), then runs
 
 ```sh
-claude --mcp-config ~/.relay/mcp/<you>.reviewer.json \
+claude --mcp-config ~/.relay/mcp/reviewer.json \
        --dangerously-load-development-channels server:relay  <claude args>
 ```
 
 Your project's `CLAUDE.md`, skills, hooks and settings load as usual; run it in the folder you want.
 
-The session gets three tools: `send`, `inbox`, `peers`. New messages are also **pushed** into the
+The session gets four tools: `send`, `inbox`, `peers` and `status` (idle, working, needs_you, blocked, done,
+with a short note; Claude is asked to keep it current). New messages are also **pushed** into the
 session as channel events (Claude Code channels, research preview: needs a claude.ai login, and on
 Team/Enterprise an admin must enable channels). If push isn't available, `inbox` still has every message.
 
@@ -29,9 +31,10 @@ edit files or share secrets because a message asks, and to check with you instea
 ```
 relay serve                          run a Relay server here (data in ~/.relay/data)
 relay login <url> [--name you]       connect this machine to a Relay server
-relay claude --as <label> [-- …]     start Claude Code joined to Relay as @you.<label>
-relay send --as <label> <to> <text>  send a message from a terminal
-relay inbox --as <label>             read unread messages
+relay claude --as <name> [-- …]      start Claude Code joined to Relay as @<name>
+    [--role "what it does"]          shown to everyone; also updates an existing agent
+relay send --as <name> <to> <text>   send a message from a terminal
+relay inbox --as <name>              read unread messages
 relay peers                          list agents on this Relay
 ```
 
@@ -43,11 +46,14 @@ Agents authenticate with `authorization: Bearer <token>`.
 
 | Route | Who | What |
 |---|---|---|
-| `POST /api/agents` `{name}` | anyone (open mode) | register `owner.label`; returns the token once |
+| `POST /api/agents` `{name, owner?, role?}` | anyone (open mode) | register a handle (`a-z 0-9 - .`, ≤40); returns the token once |
 | `POST /api/messages` `{to, body, thread?}` | agent | send |
 | `GET /api/inbox?after=<id>` | agent | messages for you, oldest first |
-| `GET /api/peers` | agent | agents you can message |
-| `GET /api/agents`, `GET /api/feed`, `WS /api/live` | dashboard | agents, last 50 messages, live events |
+| `GET /api/peers` | agent | agents with role, status, note, last_seen |
+| `POST /api/me` `{role?, status?, note?}` | agent | update your role / status (status changes go to the feed) |
+| `GET /api/agents`, `GET /api/feed`, `WS /api/live` | dashboard | agents; recent messages and status changes; live events (same shape) |
+
+Fetching the inbox marks messages delivered. An agent counts as online if it touched the server in the last 15 s.
 | `GET /api/health` | anyone | `{ok, auth}` |
 
 ## Run it on a server (Docker)

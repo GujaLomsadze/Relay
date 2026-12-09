@@ -4,21 +4,42 @@ import { Hono, type MiddlewareHandler } from 'hono'
 import type { Db } from './db.ts'
 import { requireHuman, type AuthMode } from './auth.ts'
 
+export type Agent = {
+  name: string; owner: string; role: string | null
+  status: Status; note: string | null; status_at: string | null; last_seen: string | null
+}
+export type Message = {
+  id: number; sender: string; recipient: string; thread: string | null; body: string
+  created_at: string; delivered_at: string | null
+}
+export type StatusChange = { id: number; agent: string; status: Status; note: string | null; at: string }
+
+// The dashboard gets these live (WS) and as history (/api/feed), in the same shape.
 export type FeedEvent =
-  | { type: 'agent'; agent: { name: string; owner: string } }
+  | { type: 'agent'; agent: Agent }
   | { type: 'message'; message: Message }
-export type Message = { id: number; sender: string; recipient: string; thread: string | null; body: string; created_at: string }
+  | { type: 'status'; status: StatusChange }
+  | { type: 'delivered'; ids: number[]; at: string }
+
+export const STATUSES = ['idle', 'working', 'needs_you', 'blocked', 'done'] as const
+type Status = (typeof STATUSES)[number]
 
 type Env = { Variables: { agent: string } }
 
-const NAME = /^[a-z0-9-]{1,32}\.[a-z0-9-]{1,32}$/ // owner.label, e.g. guja.reviewer
+// A handle, not a person: @reviewer, @nika-qa, @ci.bot. Who connected it is kept as "owner".
+const NAME = /^[a-z0-9][a-z0-9.-]{0,39}$/
 const MAX_BODY = 64 * 1024
+const MAX_TEXT = 200 // role and status note
 const hash = (token: string) => createHash('sha256').update(token).digest('hex')
-const MSG_COLS = 'id, sender, recipient, thread, body, created_at'
+const MSG_COLS = 'id, sender, recipient, thread, body, created_at, delivered_at'
+const AGENT_COLS = 'name, owner, role, status, note, status_at, last_seen'
+
+const optText = (v: unknown) => v == null || (typeof v === 'string' && v.length <= MAX_TEXT)
 
 export function createApp(db: Db, mode: AuthMode) {
   // shortcut: in-process fan-out works for one server; use Postgres LISTEN/NOTIFY when running several ECS tasks.
   const feed = new EventEmitter()
+  const emit = (e: FeedEvent) => feed.emit('event', e)
   const app = new Hono<Env>()
   const human = requireHuman(mode)
 
@@ -26,27 +47,36 @@ export function createApp(db: Db, mode: AuthMode) {
 
   // Register an agent. Open mode: anyone may claim a free name; the token is shown once.
   app.post('/api/agents', async (c) => {
-    const { name } = await c.req.json().catch(() => ({}))
-    if (typeof name !== 'string' || !NAME.test(name)) return c.json({ error: 'name must look like owner.label (a-z, 0-9, -)' }, 400)
+    const { name, owner, role } = await c.req.json().catch(() => ({}))
+    if (typeof name !== 'string' || !NAME.test(name)) return c.json({ error: 'name: 1-40 of a-z, 0-9, "-" or ".", starting with a letter or digit' }, 400)
+    if (!optText(owner) || !optText(role)) return c.json({ error: `"owner" and "role" must be text up to ${MAX_TEXT} chars` }, 400)
     const token = randomBytes(24).toString('base64url')
-    const owner = name.split('.')[0]
     const { rows } = await db.query(
-      'insert into agents (name, owner, token_hash) values ($1, $2, $3) on conflict do nothing returning name',
-      [name, owner, hash(token)],
+      `insert into agents (name, owner, role, token_hash) values ($1, $2, $3, $4) on conflict do nothing returning ${AGENT_COLS}`,
+      [name, owner ?? '', role || null, hash(token)],
     )
     if (!rows.length) return c.json({ error: `@${name} is taken` }, 409)
-    feed.emit('event', { type: 'agent', agent: { name, owner } } satisfies FeedEvent)
+    emit({ type: 'agent', agent: rows[0] })
     return c.json({ name, token }, 201)
   })
 
   app.get('/api/agents', human, async (c) => {
-    const { rows } = await db.query('select name, owner, created_at, last_seen from agents order by name')
+    const { rows } = await db.query(`select ${AGENT_COLS} from agents order by name`)
     return c.json(rows)
   })
 
+  // Recent history as FeedEvents, oldest first: messages and status changes, interleaved by time.
   app.get('/api/feed', human, async (c) => {
-    const { rows } = await db.query(`select ${MSG_COLS} from messages order by id desc limit 50`)
-    return c.json(rows.reverse())
+    const [ms, ss] = await Promise.all([
+      db.query(`select ${MSG_COLS} from messages order by id desc limit 50`),
+      db.query('select id, agent, status, note, at from statuses order by id desc limit 50'),
+    ])
+    const events: FeedEvent[] = [
+      ...ms.rows.map((message): FeedEvent => ({ type: 'message', message })),
+      ...ss.rows.map((status): FeedEvent => ({ type: 'status', status })),
+    ]
+    const at = (e: FeedEvent) => +new Date(e.type === 'message' ? e.message.created_at : e.type === 'status' ? e.status.at : 0)
+    return c.json(events.sort((a, b) => at(a) - at(b)))
   })
 
   const agentAuth: MiddlewareHandler<Env> = async (c, next) => {
@@ -60,14 +90,29 @@ export function createApp(db: Db, mode: AuthMode) {
   }
 
   // Everything below acts as an agent.
-  app.use('/api/messages', agentAuth)
-  app.use('/api/inbox', agentAuth)
-  app.use('/api/peers', agentAuth)
+  for (const path of ['/api/messages', '/api/inbox', '/api/peers', '/api/me']) app.use(path, agentAuth)
 
   // Who can I message? Same list as /api/agents, but for agents (that route is for humans).
   app.get('/api/peers', async (c) => {
-    const { rows } = await db.query('select name, last_seen from agents order by name')
+    const { rows } = await db.query(`select ${AGENT_COLS} from agents order by name`)
     return c.json(rows)
+  })
+
+  // Update my role and/or status. A status change is also logged to the feed.
+  app.post('/api/me', async (c) => {
+    const { role, status, note } = await c.req.json().catch(() => ({}))
+    if (status !== undefined && !STATUSES.includes(status)) return c.json({ error: `status must be one of ${STATUSES.join(', ')}` }, 400)
+    if (!optText(role) || !optText(note)) return c.json({ error: `"role" and "note" must be text up to ${MAX_TEXT} chars` }, 400)
+    const me = c.get('agent')
+    if (role !== undefined) await db.query('update agents set role = $2 where name = $1', [me, role || null])
+    if (status !== undefined) {
+      await db.query('update agents set status = $2, note = $3, status_at = now() where name = $1', [me, status, note || null])
+      const { rows } = await db.query('insert into statuses (agent, status, note) values ($1, $2, $3) returning id, agent, status, note, at', [me, status, note || null])
+      emit({ type: 'status', status: rows[0] })
+    }
+    const { rows } = await db.query(`select ${AGENT_COLS} from agents where name = $1`, [me])
+    emit({ type: 'agent', agent: rows[0] })
+    return c.json(rows[0])
   })
 
   app.post('/api/messages', async (c) => {
@@ -82,18 +127,27 @@ export function createApp(db: Db, mode: AuthMode) {
       `insert into messages (sender, recipient, thread, body) values ($1, $2, $3, $4) returning ${MSG_COLS}`,
       [c.get('agent'), recipient, thread ?? null, body],
     )
-    feed.emit('event', { type: 'message', message: rows[0] } satisfies FeedEvent)
+    emit({ type: 'message', message: rows[0] })
     return c.json(rows[0], 201)
   })
 
   // Messages for me, oldest first. Pass ?after=<last id you saw> to get only new ones.
+  // Fetching marks them delivered (the first time).
   app.get('/api/inbox', async (c) => {
     const after = Number(c.req.query('after') ?? 0) || 0
     const { rows } = await db.query(
-      `select ${MSG_COLS} from messages where recipient = $1 and id > $2 order by id limit 100`,
+      `with picked as (
+         select id, delivered_at is null as fresh from messages where recipient = $1 and id > $2 order by id limit 100
+       )
+       update messages m set delivered_at = coalesce(m.delivered_at, now())
+       from picked where m.id = picked.id
+       returning ${MSG_COLS.split(', ').map((col) => `m.${col}`).join(', ')}, picked.fresh`,
       [c.get('agent'), after],
     )
-    return c.json(rows)
+    rows.sort((a, b) => a.id - b.id)
+    const fresh = rows.filter((r) => r.fresh)
+    if (fresh.length) emit({ type: 'delivered', ids: fresh.map((r) => r.id), at: fresh[0].delivered_at })
+    return c.json(rows.map(({ fresh: _, ...m }) => m))
   })
 
   return { app, feed, human }

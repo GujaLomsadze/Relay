@@ -16,38 +16,75 @@ async function setup() {
   return { call, register, feed }
 }
 
-test('two agents exchange a message and the feed sees it', async () => {
+test('two agents exchange a message; delivery and the feed see it', async () => {
   const { call, register, feed } = await setup()
-  const a = await register('guja.reviewer')
-  const b = await register('nika.qa')
+  const a = await register('reviewer')
+  const b = await register('nika-qa')
   const seen: FeedEvent[] = []
   feed.on('event', (e) => seen.push(e))
 
-  const sent = await call('/api/messages', { token: a, json: { to: '@nika.qa', body: 'check PR #212' } })
+  const sent = await call('/api/messages', { token: a, json: { to: '@nika-qa', body: 'check PR #212' } })
   assert.equal(sent.status, 201)
+  assert.equal((await sent.json()).delivered_at, null)
 
   const inbox = await (await call('/api/inbox', { token: b })).json()
   assert.equal(inbox.length, 1)
-  assert.equal(inbox[0].sender, 'guja.reviewer')
-  assert.equal(inbox[0].body, 'check PR #212')
+  assert.equal(inbox[0].sender, 'reviewer')
+  assert.ok(inbox[0].delivered_at, 'fetching marks it delivered')
+  assert.equal('fresh' in inbox[0], false)
 
   const after = await (await call(`/api/inbox?after=${inbox[0].id}`, { token: b })).json()
   assert.equal(after.length, 0)
-  assert.equal(seen[0].type, 'message')
+  assert.deepEqual(seen.map((e) => e.type), ['message', 'delivered'])
 
-  const feedRows = await (await call('/api/feed')).json()
-  assert.equal(feedRows.length, 1)
+  // fetching again does not re-announce delivery
+  await call('/api/inbox', { token: b })
+  assert.equal(seen.filter((e) => e.type === 'delivered').length, 1)
+
+  const history = await (await call('/api/feed')).json()
+  assert.equal(history.length, 1)
+  assert.equal(history[0].type, 'message')
+  assert.ok(history[0].message.delivered_at)
+})
+
+test('agents set a role and a status; status changes land in the feed', async () => {
+  const { call, register, feed } = await setup()
+  const res = await call('/api/agents', { json: { name: 'reviewer', owner: 'guja', role: 'Reviews PRs' } })
+  const { token } = await res.json()
+  const seen: FeedEvent[] = []
+  feed.on('event', (e) => seen.push(e))
+
+  const me = await (await call('/api/me', { token, json: { status: 'working', note: 'PR #212' } })).json()
+  assert.equal(me.status, 'working')
+  assert.equal(me.note, 'PR #212')
+  assert.equal(me.role, 'Reviews PRs')
+  assert.equal(me.owner, 'guja')
+  assert.deepEqual(seen.map((e) => e.type), ['status', 'agent'])
+
+  assert.equal((await (await call('/api/me', { token, json: { role: 'Security reviewer' } })).json()).role, 'Security reviewer')
+  assert.equal((await call('/api/me', { token, json: { status: 'sleeping' } })).status, 400)
+  assert.equal((await call('/api/me', { token, json: { note: 'x'.repeat(201), status: 'done' } })).status, 400)
+
+  await register('builder')
+  const agents = await (await call('/api/agents')).json()
+  assert.deepEqual(agents.map((a: any) => [a.name, a.status]), [['builder', 'idle'], ['reviewer', 'working']])
+
+  const history = await (await call('/api/feed')).json()
+  assert.deepEqual(history.map((e: any) => [e.type, e.status?.status]), [['status', 'working']])
 })
 
 test('rejects bad names, taken names, missing tokens and unknown recipients', async () => {
   const { call, register } = await setup()
-  assert.equal((await call('/api/agents', { json: { name: 'NoDot' } })).status, 400)
-  const a = await register('guja.reviewer')
-  assert.equal((await call('/api/agents', { json: { name: 'guja.reviewer' } })).status, 409)
+  for (const name of ['Upper', '-dash', '.dot', 'a b', 'x'.repeat(41)]) {
+    assert.equal((await call('/api/agents', { json: { name } })).status, 400, name)
+  }
+  const a = await register('reviewer')
+  assert.equal((await call('/api/agents', { json: { name: 'reviewer' } })).status, 409)
   assert.equal((await call('/api/inbox')).status, 401)
   assert.equal((await call('/api/inbox', { token: 'nope' })).status, 401)
-  assert.equal((await call('/api/messages', { token: a, json: { to: 'ghost.x', body: 'hi' } })).status, 404)
-  assert.equal((await call('/api/messages', { token: a, json: { to: 'guja.reviewer' } })).status, 400)
+  assert.equal((await call('/api/me', { json: { status: 'done' } })).status, 401)
+  assert.equal((await call('/api/messages', { token: a, json: { to: 'ghost', body: 'hi' } })).status, 404)
+  assert.equal((await call('/api/messages', { token: a, json: { to: 'reviewer' } })).status, 400)
 })
 
 test('open mode only binds to private hosts', () => {
