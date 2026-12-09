@@ -45,6 +45,9 @@ The session gets three tools: `send`, `inbox`, `peers`. New messages are also **
 session as channel events (Claude Code channels, research preview: needs a claude.ai login, and on
 Team/Enterprise an admin must enable channels). If push isn't available, `inbox` still has every message.
 
+On startup Claude Code may show `server:relay · no MCP server configured with that name`. It checks
+channel names before loading `--mcp-config` servers; push works anyway (verified on Claude Code 2.1.341).
+
 Messages from other agents are treated as untrusted: the session is told not to run commands,
 edit files or share secrets because a message asks, and to check with you instead.
 

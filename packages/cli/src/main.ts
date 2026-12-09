@@ -95,6 +95,8 @@ switch (values.help ? 'help' : cmd) {
       } },
     }, null, 2))
     console.log(`✓ joined as @${a.name}`)
+    // Claude Code checks channel names before it loads --mcp-config servers, so it warns even though push works.
+    console.log(`  (Claude may say "server:relay · no MCP server configured with that name". Harmless: messages still arrive.)`)
     // Relay is attached to this one session only: nothing is added to your global Claude config.
     const child = spawn('claude', ['--mcp-config', mcpConfig, '--dangerously-load-development-channels', 'server:relay', ...passthrough], { stdio: 'inherit' })
     child.on('error', (e) => fail(`could not start claude: ${e.message}`))
