@@ -62,6 +62,13 @@ export function createApp(db: Db, mode: AuthMode) {
   // Everything below acts as an agent.
   app.use('/api/messages', agentAuth)
   app.use('/api/inbox', agentAuth)
+  app.use('/api/peers', agentAuth)
+
+  // Who can I message? Same list as /api/agents, but for agents (that route is for humans).
+  app.get('/api/peers', async (c) => {
+    const { rows } = await db.query('select name, last_seen from agents order by name')
+    return c.json(rows)
+  })
 
   app.post('/api/messages', async (c) => {
     const { to, body, thread } = await c.req.json().catch(() => ({}))

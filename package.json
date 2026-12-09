@@ -2,13 +2,18 @@
   "name": "relay",
   "private": true,
   "license": "Apache-2.0",
-  "workspaces": ["apps/*"],
-  "engines": { "node": ">=22.18" },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
-    "dev": "npm run dev -w @relay/server & npm run dev -w @relay/web; wait",
+    "dev": "node scripts/dev.mjs",
     "build": "npm run build -w @relay/web",
     "start": "npm start -w @relay/server",
-    "test": "npm test -w @relay/server",
-    "typecheck": "npm run typecheck --workspaces"
+    "test": "npm test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present"
   }
 }

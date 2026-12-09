@@ -1,0 +1,22 @@
+# Relay + Postgres for a single server (e.g. a Hetzner VPS).
+# The port is published on the host's loopback only: reach it through an SSH tunnel or Tailscale.
+# Don't expose it publicly until a sign-in mode other than "none" exists.
+services:
+  relay:
+    build: .
+    environment:
+      DATABASE_URL: postgres://relay:relay@db:5432/relay
+      RELAY_AUTH: none
+      RELAY_I_KNOW: "1" # open mode inside the container; the loopback-only port below is the protection
+    ports: ["127.0.0.1:7777:7777"]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: relay, POSTGRES_PASSWORD: relay, POSTGRES_DB: relay } # not published outside the compose network
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U relay"], interval: 2s, retries: 30 }
+    restart: unless-stopped
+volumes:
+  pgdata: {}

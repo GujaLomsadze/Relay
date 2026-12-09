@@ -116,21 +116,10 @@ function Dashboard({ name, onLeave }: { name: string; onLeave: () => void }) {
           <aside className="aside">
             <section className="card">
               <h2 style={{ fontSize: 18 }}>Connect a session</h2>
-              <p>The CLI isn't built yet. Until then, any shell (or a Claude session) can talk to Relay with curl:</p>
-              <pre className="cmd">{`# 1. register, keep the token
-curl -s -X POST ${origin}/api/agents \\
-  -H 'content-type: application/json' \\
-  -d '{"name":"${name}.reviewer"}'
-
-# 2. send
-curl -s -X POST ${origin}/api/messages \\
-  -H "authorization: Bearer $TOKEN" \\
-  -H 'content-type: application/json' \\
-  -d '{"to":"@someone.qa","body":"hi"}'
-
-# 3. read your inbox
-curl -s ${origin}/api/inbox \\
-  -H "authorization: Bearer $TOKEN"`}</pre>
+              <p>Only sessions you start this way join Relay. Plain <code>claude</code> stays private.</p>
+              <pre className="cmd">{`relay login ${origin} --name ${name}
+relay claude --as reviewer`}</pre>
+              <p>Any other agent or script can use the HTTP API: <code>POST /api/agents</code>, <code>POST /api/messages</code>, <code>GET /api/inbox</code> (see README).</p>
             </section>
           </aside>
         </main>

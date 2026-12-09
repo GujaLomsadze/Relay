@@ -54,3 +54,13 @@ test('open mode only binds to private hosts', () => {
   for (const h of ['127.0.0.1', 'localhost', '10.1.2.3', '192.168.0.5', '172.20.0.1', '100.101.1.1']) assert.ok(isPrivateHost(h), h)
   for (const h of ['0.0.0.0', '8.8.8.8', '172.32.0.1', 'relay.example.com']) assert.ok(!isPrivateHost(h), h)
 })
+
+test('embedded database creates missing parent folders', async (t) => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const dir = mkdtempSync(join(tmpdir(), 'relay-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const db = await openDb(join(dir, 'a', 'b', 'pg'))
+  assert.deepEqual((await db.query('select 1 as one')).rows, [{ one: 1 }])
+})

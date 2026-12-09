@@ -1,3 +1,4 @@
+import { mkdirSync } from 'node:fs'
 import { PGlite } from '@electric-sql/pglite'
 import pg from 'pg'
 
@@ -25,7 +26,9 @@ const schema = [
 
 // postgres://… → real Postgres (Hetzner, RDS). Anything else → embedded PGlite at that folder; undefined = in memory.
 export async function openDb(target?: string): Promise<Db> {
-  const db: Db = target?.startsWith('postgres') ? new pg.Pool({ connectionString: target }) : new PGlite(target)
+  const remote = target?.startsWith('postgres')
+  if (target && !remote) mkdirSync(target, { recursive: true }) // PGlite only creates the last folder itself
+  const db: Db = remote ? new pg.Pool({ connectionString: target }) : new PGlite(target)
   for (const sql of schema) await db.query(sql)
   return db
 }
