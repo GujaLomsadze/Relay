@@ -232,12 +232,15 @@ function StatusItem({ s, fresh }: { s: StatusChange; fresh: boolean }) {
   )
 }
 
+// The Switchboard mark: a patch cable joining two points on a grid.
 function Logo() {
+  const dots = [[24, 10], [38, 10], [10, 24], [24, 24], [38, 24], [10, 38], [24, 38]]
   return (
-    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
-      <circle cx="6" cy="13" r="4" fill="#F4B740" />
-      <circle cx="20" cy="13" r="4" fill="none" stroke="#EDEBE5" strokeWidth="2" />
-      <path d="M10 13h6" stroke="#EDEBE5" strokeWidth="2" strokeDasharray="2 2" />
+    <svg width="26" height="26" viewBox="0 0 48 48" aria-hidden="true">
+      {dots.map(([x, y]) => <circle key={`${x}-${y}`} cx={x} cy={y} r="2.6" fill="#EDEBE5" opacity="0.45" />)}
+      <path d="M10 10C24 10 24 38 38 38" fill="none" stroke="var(--accent)" strokeWidth="3.5" strokeLinecap="round" />
+      <circle cx="10" cy="10" r="4.5" fill="var(--accent)" />
+      <circle cx="38" cy="38" r="4.5" fill="var(--accent)" />
     </svg>
   )
 }
