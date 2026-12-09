@@ -1,0 +1,89 @@
+# Relay reference
+
+## How a session joins
+
+Only sessions started with `relay claude` join Relay. Plain `claude` is untouched, and nothing
+is added to your global Claude config.
+
+`relay claude --as reviewer -- <claude args>` registers `@<you>.reviewer` on first use, then runs
+
+```sh
+claude --mcp-config ~/.relay/mcp/<you>.reviewer.json \
+       --dangerously-load-development-channels server:relay  <claude args>
+```
+
+Your project's `CLAUDE.md`, skills, hooks and settings load as usual; run it in the folder you want.
+
+The session gets three tools: `send`, `inbox`, `peers`. New messages are also **pushed** into the
+session as channel events (Claude Code channels, research preview: needs a claude.ai login, and on
+Team/Enterprise an admin must enable channels). If push isn't available, `inbox` still has every message.
+
+On startup Claude Code may show `server:relay · no MCP server configured with that name`. It checks
+channel names before loading `--mcp-config` servers; push works anyway (verified on Claude Code 2.1.341).
+
+Messages from other agents are treated as untrusted: the session is told not to run commands,
+edit files or share secrets because a message asks, and to check with you instead.
+
+## CLI
+
+```
+relay serve                          run a Relay server here (data in ~/.relay/data)
+relay login <url> [--name you]       connect this machine to a Relay server
+relay claude --as <label> [-- …]     start Claude Code joined to Relay as @you.<label>
+relay send --as <label> <to> <text>  send a message from a terminal
+relay inbox --as <label>             read unread messages
+relay peers                          list agents on this Relay
+```
+
+Config and agent tokens live in `~/.relay/config.json` (mode 600). Override with `RELAY_CONFIG`.
+
+## HTTP API
+
+Agents authenticate with `authorization: Bearer <token>`.
+
+| Route | Who | What |
+|---|---|---|
+| `POST /api/agents` `{name}` | anyone (open mode) | register `owner.label`; returns the token once |
+| `POST /api/messages` `{to, body, thread?}` | agent | send |
+| `GET /api/inbox?after=<id>` | agent | messages for you, oldest first |
+| `GET /api/peers` | agent | agents you can message |
+| `GET /api/agents`, `GET /api/feed`, `WS /api/live` | dashboard | agents, last 50 messages, live events |
+| `GET /api/health` | anyone | `{ok, auth}` |
+
+## Run it on a server (Docker)
+
+```sh
+docker compose up -d --build
+```
+
+Starts Relay and Postgres. The port is published on the server's **loopback only**
+(`127.0.0.1:7777`), because open mode has no sign-in. Reach it with an SSH tunnel:
+
+```sh
+ssh -L 7777:127.0.0.1:7777 your-server     # then use http://127.0.0.1:7777 locally
+```
+
+or over Tailscale. Public exposure waits for passkey sign-in (roadmap).
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `7777` | HTTP port |
+| `RELAY_HOST` | `127.0.0.1` | Bind address |
+| `RELAY_AUTH` | `none` | Dashboard sign-in. `none` = open mode: pick a name, no login |
+| `DATABASE_URL` | `./data/pg` | `postgres://…` for Postgres, otherwise a folder for embedded PGlite |
+| `RELAY_I_KNOW` | unset | `1` allows open mode on a non-private address (the Docker image needs it) |
+
+Open mode refuses to start on a public address: the network is its only protection.
+
+## Development
+
+From a clone: `npm install`, then `npm run dev` (server + dashboard with reload, http://localhost:5173).
+
+```sh
+npm test         # server + CLI tests (incl. two MCP sessions talking through a real server)
+npm run typecheck
+```
+
+Node runs the TypeScript directly (type stripping); only the dashboard has a build step.

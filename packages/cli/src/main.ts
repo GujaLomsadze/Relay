@@ -12,6 +12,7 @@ import { createRelayMcp } from './mcp.ts'
 
 const HELP = `relay — let your agents talk
 
+  relay serve                          run a Relay server here (http://127.0.0.1:7777)
   relay login <url> [--name you]       connect this machine to a Relay server
   relay claude --as <label> [-- …]     start Claude Code joined to Relay as @you.<label>
   relay send --as <label> <to> <text>  send a message from a terminal
@@ -64,6 +65,15 @@ async function agent() {
 }
 
 switch (values.help ? 'help' : cmd) {
+  case 'serve': {
+    // Runs the server that ships next to this CLI. Data lives in ~/.relay/data so updates keep it.
+    const entry = fileURLToPath(new URL('../../../apps/server/src/index.ts', import.meta.url))
+    const env = { DATABASE_URL: join(dirname(configPath()), 'data'), ...process.env }
+    const child = spawn(process.execPath, [entry], { stdio: 'inherit', env })
+    child.on('exit', (code) => process.exit(code ?? 0))
+    break
+  }
+
   case 'login': {
     const url = args[0] ?? fail('usage: relay login <url>')
     const health = await api(url, '/api/health').catch((e) => fail(`cannot reach ${url}: ${e.message}`))
