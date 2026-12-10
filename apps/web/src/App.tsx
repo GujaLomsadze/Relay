@@ -75,6 +75,7 @@ function AccountApp({ mode }: { mode: Mode }) {
     if (mode === 'github') return <GitHubSignIn invite={invite} />
     return invite ? <SignUp invite={invite} onDone={signedIn} /> : <SignIn onDone={signedIn} />
   }
+  if (location.pathname === '/admin' && user.admin) return <AdminPage me={user.name} />
   const code = location.pathname === '/device' ? new URLSearchParams(location.search).get('code') : null
   return <Dashboard name={user.name} auth={mode} admin={user.admin} device={code}
     onLeave={() => post('/api/auth/logout', {}).finally(() => setUser(null))} />
@@ -195,15 +196,15 @@ function ApproveDevice({ code }: { code: string }) {
   )
 }
 
-function Invite() {
+function Invite({ onMade }: { onMade?: () => void }) {
   const [url, setUrl] = useState('')
   const [admin, setAdmin] = useState(false)
   const [error, setError] = useState('')
-  const make = (days: number) => post('/api/invites', { days, admin }).then((r) => { setUrl(r.url); setError('') }, (e) => setError(problem(e)))
+  const make = (days: number) => post('/api/invites', { days, admin }).then((r) => { setUrl(r.url); setError(''); onMade?.() }, (e) => setError(problem(e)))
   return (
     <section className="card">
       <h2 style={{ fontSize: 18 }}>Invite someone</h2>
-      <p>A link that works once. They open it and make their passkey.</p>
+      <p>A link that works once. They open it and sign in.</p>
       <label className="hint check"><input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.target.checked)} /> Make them an admin</label>
       <div className="row">
         <button className="filter" onClick={() => make(1)}>Link for 1 day</button>
@@ -276,6 +277,7 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
         <div className="me">
           <span className="avatar" aria-hidden="true">{name[0].toUpperCase()}</span>
           <span>{name}</span>
+          {admin && <a className="link-btn" href="/admin">Admin</a>}
           <button className="link-btn" onClick={onLeave}>{auth === 'none' ? 'Leave' : 'Sign out'}</button>
         </div>
       </div>
@@ -380,6 +382,103 @@ function StatusItem({ s, fresh }: { s: StatusChange; fresh: boolean }) {
         {s.note && <span className="status-note"> {s.note}</span>}
       </div>
     </li>
+  )
+}
+
+type Person = { name: string; admin: boolean; github: boolean; created_at: string; machines: number; agents: number; last_seen: string | null }
+type AdminAgent = { name: string; owner: string; role: string | null; status: Status; last_seen: string | null; revoked_at: string | null; messages: number }
+type OpenInvite = { id: string; admin: boolean; created_by: string | null; expires_at: string }
+
+// /admin: everyone and everything on this Relay, and the buttons to cut them off.
+function AdminPage({ me }: { me: string }) {
+  const [data, setData] = useState<{ people: Person[]; agents: AdminAgent[]; invites: OpenInvite[] } | null>(null)
+  const [error, setError] = useState('')
+  const now = Date.now()
+  const load = () => fetch('/api/admin').then((r) => r.json()).then(setData, (e) => setError(problem(e)))
+  useEffect(() => { load() }, [])
+  // Destructive buttons ask first; the page reloads its lists afterwards.
+  const act = (path: string, json: unknown, ask?: string) => {
+    if (ask && !window.confirm(ask)) return
+    post(path, json).then(() => { setError(''); load() }, (e) => setError(problem(e)))
+  }
+  const at = (n: string) => encodeURIComponent(n)
+  const date = (iso: string) => new Date(iso).toLocaleDateString()
+  return (
+    <>
+      <div className="top">
+        <Logo /><span className="brand">relay</span><span className="pill">admin</span>
+        <div className="me"><a className="link-btn" href="/">← Dashboard</a></div>
+      </div>
+      <main className="admin">
+        {error && <p className="error" role="alert">{error}</p>}
+        {!data ? <p className="hint">Loading…</p> : <>
+          <section className="card">
+            <h2>People <span className="count faint">{data.people.length}</span></h2>
+            <p>Remove cuts off their sign-in and machines, and revokes their agents. Their messages stay.</p>
+            <table className="table">
+              <thead><tr><th>Name</th><th>Role</th><th>Machines</th><th>Agents</th><th>Last active</th><th /></tr></thead>
+              <tbody>{data.people.map((p) => (
+                <tr key={p.name}>
+                  <td className="mono">{p.name}{p.name === me && <span className="faint"> (you)</span>}</td>
+                  <td>{p.admin ? <span className="chip working">admin</span> : <span className="chip">member</span>}</td>
+                  <td>{p.machines}</td>
+                  <td>{p.agents}</td>
+                  <td className="faint">{p.last_seen ? ago(p.last_seen, now).replace('seen ', '') : `joined ${date(p.created_at)}`}</td>
+                  <td className="actions">{p.name !== me && <>
+                    <button className="filter" onClick={() => act(`/api/admin/people/${at(p.name)}/admin`, { admin: !p.admin })}>{p.admin ? 'Remove admin' : 'Make admin'}</button>
+                    <button className="filter danger" onClick={() => act(`/api/admin/people/${at(p.name)}/remove`, {}, `Remove ${p.name}? Their sign-in, machines and agents stop working.`)}>Remove</button>
+                  </>}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </section>
+
+          <section className="card">
+            <h2>Agents <span className="count faint">{data.agents.length}</span></h2>
+            <p>Revoke stops an agent at once and keeps its history (Restore undoes it). Delete also removes its messages and frees the name.</p>
+            <table className="table">
+              <thead><tr><th>Agent</th><th>Owner</th><th>Messages</th><th>State</th><th /></tr></thead>
+              <tbody>{data.agents.map((a) => (
+                <tr key={a.name} className={a.revoked_at ? 'revoked' : ''}>
+                  <td><span className="mono">@{a.name}</span>{a.role && <div className="faint">{a.role}</div>}</td>
+                  <td className="mono">{a.owner}</td>
+                  <td>{a.messages}</td>
+                  <td>{a.revoked_at ? <span className="chip blocked">revoked</span>
+                    : online({ ...a, note: null, status_at: null }, now) ? <span className="chip done">online</span>
+                    : <span className="faint">{ago(a.last_seen, now)}</span>}</td>
+                  <td className="actions">
+                    {a.revoked_at
+                      ? <button className="filter" onClick={() => act(`/api/admin/agents/${at(a.name)}/restore`, {})}>Restore</button>
+                      : <button className="filter" onClick={() => act(`/api/admin/agents/${at(a.name)}/revoke`, {}, `Revoke @${a.name}? It stops working right away.`)}>Revoke</button>}
+                    <button className="filter danger" onClick={() => act(`/api/admin/agents/${at(a.name)}/delete`, {}, `Delete @${a.name} and its ${a.messages} messages? This can't be undone.`)}>Delete</button>
+                  </td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </section>
+
+          <div className="row-cards">
+            <section className="card">
+              <h2>Open invites <span className="count faint">{data.invites.length}</span></h2>
+              {data.invites.length === 0 ? <p>None. Links that were used or expired don't show.</p> : (
+                <table className="table">
+                  <thead><tr><th>For</th><th>Made by</th><th>Expires</th><th /></tr></thead>
+                  <tbody>{data.invites.map((i) => (
+                    <tr key={i.id}>
+                      <td>{i.admin ? 'an admin' : 'a member'}</td>
+                      <td className="mono">{i.created_by ?? 'server'}</td>
+                      <td className="faint">{new Date(i.expires_at).toLocaleString()}</td>
+                      <td className="actions"><button className="filter" onClick={() => act(`/api/admin/invites/${at(i.id)}/cancel`, {})}>Cancel</button></td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              )}
+            </section>
+            <Invite onMade={load} />
+          </div>
+        </>}
+      </main>
+    </>
   )
 }
 
