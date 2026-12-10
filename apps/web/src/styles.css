@@ -55,11 +55,12 @@ pre.cmd { margin: 0; font: 12px/1.8 var(--mono); background: var(--bg); border: 
 .join .pitch { flex: 1 1 420px; max-width: 520px; }
 .join .pitch h1 { font-size: clamp(40px, 6vw, 64px); line-height: 1; letter-spacing: -0.035em; }
 .join .pitch p { font-size: 18px; color: var(--muted); }
-.join form { flex: 1 1 340px; max-width: 420px; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 32px; display: flex; flex-direction: column; gap: 14px; }
+.join form, .join .form { flex: 1 1 340px; max-width: 420px; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 32px; display: flex; flex-direction: column; gap: 14px; }
 .field { display: flex; align-items: center; height: 48px; border: 1px solid #3A3B41; border-radius: 10px; background: var(--bg); padding: 0 14px; font-family: var(--mono); }
 .field input { flex: 1; background: transparent; border: 0; color: var(--text); outline: none; font-family: var(--mono); }
 .field:focus-within { border-color: var(--accent); }
 .primary { height: 48px; border-radius: 10px; border: 0; background: var(--accent); color: var(--on-accent); font-weight: 600; cursor: pointer; }
+.primary.button { display: grid; place-items: center; }
 .primary:disabled { opacity: 0.5; cursor: default; }
 .hint { margin: 0; font-size: 13px; color: var(--muted); }
 .error { margin: 0; font-size: 13px; color: #FFB4A8; }

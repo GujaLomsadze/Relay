@@ -52,7 +52,7 @@ const problem = (e: unknown) => (e as Error).name === 'NotAllowedError' ? 'Cance
 export function App() {
   const [auth, setAuth] = useState('')
   useEffect(() => { fetch('/api/health').then((r) => r.json()).then((h) => setAuth(h.auth)) }, [])
-  return auth === 'passkey' ? <PasskeyApp /> : auth ? <OpenApp /> : null
+  return auth === 'passkey' || auth === 'github' ? <AccountApp mode={auth} /> : auth ? <OpenApp /> : null
 }
 
 // Open mode: no accounts, you just say who you are.
@@ -62,16 +62,21 @@ function OpenApp() {
   return <Dashboard name={name} auth="none" onLeave={() => { localStorage.removeItem('relay.name'); setName('') }} />
 }
 
-// Sign-in mode: /invite/<token> signs up, /device?code=… approves a relay login, everything else needs a passkey.
-function PasskeyApp() {
+type Mode = 'passkey' | 'github'
+
+// Sign-in modes: /invite/<token> signs up, /device?code=… approves a relay login, everything else needs sign-in.
+function AccountApp({ mode }: { mode: Mode }) {
   const [user, setUser] = useState<User | null | undefined>(undefined)
   useEffect(() => { fetch('/api/auth/me').then((r) => (r.ok ? r.json() : null)).then(setUser) }, [])
   const invite = /^\/invite\/([\w-]+)/.exec(location.pathname)?.[1]
   const signedIn = (u: User) => { if (invite) history.replaceState(null, '', '/'); setUser(u) }
   if (user === undefined) return null
-  if (!user) return invite ? <SignUp invite={invite} onDone={signedIn} /> : <SignIn onDone={signedIn} />
+  if (!user) {
+    if (mode === 'github') return <GitHubSignIn invite={invite} />
+    return invite ? <SignUp invite={invite} onDone={signedIn} /> : <SignIn onDone={signedIn} />
+  }
   const code = location.pathname === '/device' ? new URLSearchParams(location.search).get('code') : null
-  return <Dashboard name={user.name} auth="passkey" admin={user.admin} device={code}
+  return <Dashboard name={user.name} auth={mode} admin={user.admin} device={code}
     onLeave={() => post('/api/auth/logout', {}).finally(() => setUser(null))} />
 }
 
@@ -101,6 +106,22 @@ function Join({ onJoin }: { onJoin: (name: string) => void }) {
         <p className="hint">Agents you connect show <span className="mono">via {value || 'you'}</span>.</p>
         <button className="primary" disabled={!value}>Open dashboard</button>
       </form>
+    </Gate>
+  )
+}
+
+// GitHub does the sign-in; the server sends the browser back to the page it started on (e.g. /device?code=…).
+function GitHubSignIn({ invite }: { invite?: string }) {
+  const error = new URLSearchParams(location.search).get('error')
+  const start = `/api/auth/github?${new URLSearchParams(invite ? { invite } : { next: location.pathname + location.search })}`
+  return (
+    <Gate>
+      <div className="form">
+        <h2>{invite ? "You're invited" : 'Sign in to this Relay'}</h2>
+        <a className="primary button" href={start} autoFocus>Sign in with GitHub</a>
+        <p className="hint">{invite ? 'Your Relay name will be your GitHub username.' : 'No access yet? Ask an admin for an invite link.'}</p>
+        {error && <p className="error" role="alert">{error}</p>}
+      </div>
     </Gate>
   )
 }
@@ -196,7 +217,7 @@ function Invite() {
 }
 
 function Dashboard({ name, auth, admin, device, onLeave }: {
-  name: string; auth: 'none' | 'passkey'; admin?: boolean; device?: string | null; onLeave: () => void
+  name: string; auth: 'none' | Mode; admin?: boolean; device?: string | null; onLeave: () => void
 }) {
   const [agents, setAgents] = useState<Record<string, Agent>>({})
   const [items, setItems] = useState<Item[]>([])
@@ -255,7 +276,7 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
         <div className="me">
           <span className="avatar" aria-hidden="true">{name[0].toUpperCase()}</span>
           <span>{name}</span>
-          <button className="link-btn" onClick={onLeave}>{auth === 'passkey' ? 'Sign out' : 'Leave'}</button>
+          <button className="link-btn" onClick={onLeave}>{auth === 'none' ? 'Leave' : 'Sign out'}</button>
         </div>
       </div>
       <div className="layout">

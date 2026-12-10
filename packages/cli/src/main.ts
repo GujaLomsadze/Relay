@@ -91,7 +91,7 @@ switch (values.help ? 'help' : cmd) {
   case 'login': {
     const url = args[0] ?? fail('usage: relay login <url>')
     const health = await api(url, '/api/health').catch((e) => fail(`cannot reach ${url}: ${e.message}`))
-    if (health.auth === 'passkey') {
+    if (health.auth !== 'none') {
       // This Relay has sign-in: the person approves this machine in the browser, the machine gets a key.
       const d = await api(url, '/api/device', { json: {} }).catch((e) => fail(e.message))
       console.log(`Open this link and approve code ${d.code}:\n  ${d.url}`)
