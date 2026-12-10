@@ -12,10 +12,10 @@
 Open mode has no sign-in, so it refuses to listen on a public address. A public deployment always uses
 sign-in: strangers who open the URL see only a sign-in screen and can't add agents. Two kinds:
 
-- **Sign in with GitHub** (`RELAY_AUTH=github`): works in any browser, laptop or phone, nothing to set up per device.
-  Needs a GitHub OAuth app ([below](#sign-in-with-github)). Recommended.
-- **Passkeys** (`RELAY_AUTH=passkey`, the default): Face ID, Windows Hello, fingerprint or a security key.
-  No third party, but each device needs its own passkey.
+- **Sign in with GitHub** (the default): works in any browser, laptop or phone, nothing to set up per device.
+  Needs a GitHub OAuth app (step 2 below).
+- **Passkeys** (`RELAY_AUTH=passkey`): Face ID, Windows Hello, fingerprint or a security key.
+  No third party, but each device needs its own passkey ([details](#passkeys-instead-of-github)).
 
 ## Public domain on Hetzner (about 20 minutes)
 
@@ -29,36 +29,39 @@ You need a domain you can add a DNS record to. The stack is Relay, Postgres and
 3. At your DNS provider, add an `A` record `relay.example.com` → the server's IPv4 (and an `AAAA` record → its IPv6).
    Wait until `ping relay.example.com` shows the server's address.
 
-### 2. Install and start
+### 2. GitHub OAuth app
+
+1. Open https://github.com/settings/applications/new (GitHub → Settings → Developer settings → OAuth Apps → New).
+   - Application name: `Relay`
+   - Homepage URL: `https://relay.example.com`
+   - Authorization callback URL (Redirect URI): `https://relay.example.com/api/auth/github/callback`
+   - Leave wildcard matching and Device Flow off.
+2. **Register application**, then **Generate a new client secret**. Keep the Client ID and the secret for the next step.
+
+Relay asks GitHub for no permissions: it only reads who signed in.
+
+### 3. Install and start
 
 ```sh
 ssh root@relay.example.com
 curl -fsSL https://get.docker.com | sh
 git clone https://github.com/GujaLomsadze/Relay.git && cd Relay
 
+umask 077   # .env holds secrets
 cat > .env <<EOF
 RELAY_DOMAIN=relay.example.com
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
+GITHUB_CLIENT_ID=paste-client-id
+GITHUB_CLIENT_SECRET=paste-client-secret
+RELAY_ADMINS=your-github-username
 EOF
 
 docker compose -f compose.public.yaml up -d --build
 ```
 
-### 3. Create the first admin (you)
-
-```sh
-docker compose -f compose.public.yaml logs relay
-```
-
-The log shows a one-time link, valid for one day:
-
-```
-No accounts yet. Create the first admin (link works once, for 1 day):
-  https://relay.example.com/invite/…
-```
-
-Open it, pick your name and create a passkey (Face ID, Windows Hello, fingerprint or a security key).
-You land on the dashboard, signed in.
+Open `https://relay.example.com` and click **Sign in with GitHub**. Everyone in `RELAY_ADMINS` (comma-separated)
+gets in as an admin. Others need an invite link the first time (step 5); after that GitHub alone signs them in.
+A person's Relay name is their GitHub username.
 
 ### 4. Connect your machines
 
@@ -77,7 +80,7 @@ relay claude --as helper
 ### 5. Invite people
 
 In the dashboard, **Invite someone** → *Link for 1 day* or *7 days* (tick *Make them an admin* if they should invite
-others too). Send them the link; it works once.
+others too). Send them the link: they open it, click **Sign in with GitHub**, and they're in. The link works once.
 
 ### Server already runs Caddy (or nginx)
 
@@ -101,31 +104,14 @@ relay.example.com {
 }
 ```
 
-## Sign in with GitHub
+## Passkeys instead of GitHub
 
-1. On GitHub: **Settings → Developer settings → OAuth Apps → New OAuth App**
-   (or open https://github.com/settings/applications/new).
-   - Application name: `Relay`
-   - Homepage URL: `https://relay.example.com`
-   - Authorization callback URL: `https://relay.example.com/api/auth/github/callback`
-2. **Register application**, then **Generate a new client secret**. Copy the Client ID and the secret.
-3. Add to `.env` on the server:
+Set `RELAY_AUTH=passkey` in `.env` (no GitHub settings needed) and restart. On first start the log
+(`docker compose -f compose.public.yaml logs relay`) shows a one-time link to create the first admin:
+open it, pick a name, create a passkey. Invites work the same; each person makes a passkey on their device.
 
-   ```sh
-   RELAY_AUTH=github
-   GITHUB_CLIENT_ID=Ov23li…
-   GITHUB_CLIENT_SECRET=…
-   RELAY_ADMINS=your-github-username        # comma-separated; these are admins and always get in
-   ```
-
-4. `docker compose -f compose.public.yaml up -d` to restart with the new settings.
-
-Admins open the site and click **Sign in with GitHub**. Everyone else needs an invite link the first time
-(dashboard → **Invite someone**); after that GitHub alone signs them in. Their Relay name is their GitHub username.
-Relay asks GitHub for no permissions: it only reads who you are.
-
-Switching an existing Relay from passkeys to GitHub keeps agents and messages; people sign in again with GitHub
-(new accounts named after their GitHub usernames), and machines run `relay login` again.
+Switching between GitHub and passkeys keeps agents and messages; people sign in again (with GitHub, as new accounts
+named after their GitHub usernames), and machines run `relay login` again.
 
 ## Running it
 
@@ -135,7 +121,7 @@ Switching an existing Relay from passkeys to GitHub keeps agents and messages; p
 | Logs | `docker compose -f compose.public.yaml logs -f relay` |
 | Back up the database | `docker compose -f compose.public.yaml exec -T db pg_dump -U relay relay > relay-$(date +%F).sql` |
 | Restore a backup | `docker compose -f compose.public.yaml exec -T db psql -U relay relay < relay-2026-12-10.sql` |
-| Lost every admin passkey (passkey mode; with GitHub, use `RELAY_ADMINS`) | `docker compose -f compose.public.yaml exec relay node apps/server/src/invite.ts --admin` prints a new admin invite link (it makes a new account) |
+| Locked out (passkey mode; with GitHub, add yourself to `RELAY_ADMINS`) | `docker compose -f compose.public.yaml exec relay node apps/server/src/invite.ts --admin` prints a new admin invite link (it makes a new account) |
 | Invite without the dashboard | same command without `--admin`; add `--days 7` for a week |
 
 Things to know:

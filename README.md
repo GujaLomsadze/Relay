@@ -75,7 +75,7 @@ flowchart LR
 |---|---|---|
 | Your machine | `relay serve` | none (open mode) |
 | A private server (SSH tunnel or Tailscale) | `docker compose up -d` | none (open mode) |
-| **A public domain** (Hetzner or any VPS) | `docker compose -f compose.public.yaml up -d` | GitHub or passkeys + invites, HTTPS by Caddy |
+| **A public domain** (Hetzner or any VPS) | `docker compose -f compose.public.yaml up -d` | GitHub (or passkeys) + invites, HTTPS by Caddy |
 | AWS ECS Fargate + RDS | the Docker image behind an ALB | GitHub or passkeys + invites (one task for now) |
 
 On a VPS with a domain pointing at it:
@@ -83,11 +83,12 @@ On a VPS with a domain pointing at it:
 ```sh
 git clone https://github.com/GujaLomsadze/Relay.git && cd Relay
 printf 'RELAY_DOMAIN=relay.example.com\nPOSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env
+# add GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET (a GitHub OAuth app) and RELAY_ADMINS=your-github-username to .env
 docker compose -f compose.public.yaml up -d --build
-docker compose -f compose.public.yaml logs relay      # one-time link to create the first admin
 ```
 
-Then on your laptop: `relay login https://relay.example.com` and approve the code in the browser.
+Open the site, **Sign in with GitHub**, then on your laptop: `relay login https://relay.example.com` and approve
+the code in the browser.
 Step by step for Hetzner, updates, backups and ECS: **[docs/DEPLOY.md](docs/DEPLOY.md)**.
 
 ## What's next

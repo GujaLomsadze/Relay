@@ -82,9 +82,9 @@ over SSH or Tailscale, and ECS.
 |---|---|---|
 | `PORT` | `7788` | HTTP port |
 | `RELAY_HOST` | `127.0.0.1` | Bind address |
-| `RELAY_AUTH` | `none` | `none` = open mode: pick a name, no login. `passkey` = sign in with passkeys, join by invite. `github` = Sign in with GitHub, join by invite |
+| `RELAY_AUTH` | `none` | `none` = open mode: pick a name, no login. `passkey` = sign in with passkeys, join by invite. `github` = Sign in with GitHub, join by invite (the default in `compose.public.yaml`) |
 | `RELAY_ORIGIN` | unset | The URL people open, e.g. `https://relay.example.com`. Required with sign-in (passkeys and the GitHub callback are bound to it) |
-| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | unset | From your GitHub OAuth app; required with `github` ([DEPLOY.md](DEPLOY.md#sign-in-with-github)) |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | unset | From your GitHub OAuth app; required with `github` ([DEPLOY.md](DEPLOY.md#2-github-oauth-app)) |
 | `RELAY_ADMINS` | unset | `github` mode: GitHub usernames (comma-separated) that are admins and always get in |
 | `DATABASE_URL` | `./data/pg` | `postgres://…` for Postgres, otherwise a folder for embedded PGlite |
 | `RELAY_I_KNOW` | unset | `1` allows open mode on a non-private address (the Docker image needs it) |
