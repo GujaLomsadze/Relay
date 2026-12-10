@@ -172,3 +172,15 @@ test('an admin account made before GitHub sign-in is linked for RELAY_ADMINS onl
   const invite = (await createInvite(db, ORIGIN)).split('/invite/')[1]
   assert.match(decodeURIComponent((await signIn('nika', `?invite=${invite}`)).location), /already used/, 'a non-admin is not linked')
 })
+
+test('signed in, people write as themselves whatever name they pass', async () => {
+  const { req, signIn } = await setup()
+  const { session } = await signIn('GujaLomsadze')
+  assert.equal((await req('/api/say?as=someone-else', { json: { to: 'nobody', body: 'hi' } })).status, 401, 'needs sign-in')
+  const dev = await (await req('/api/device', { json: {} })).res.json()
+  await req('/api/device/approve', { json: { code: dev.code }, cookie: session })
+  const { key } = await (await req('/api/device/token', { json: { secret: dev.secret } })).res.json()
+  await app(req, '/api/agents', { name: 'builder' }, key)
+  const said = await (await req('/api/say?as=someone-else', { json: { to: 'builder', body: 'go' }, cookie: session })).res.json()
+  assert.equal(said.sender, 'gujalomsadze')
+})

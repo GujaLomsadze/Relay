@@ -75,6 +75,7 @@ const schema = [
   )`,
   `alter table users add column if not exists github_id bigint unique`, // RELAY_AUTH=github
   `alter table agents add column if not exists revoked_at timestamptz`, // an admin cut it off; history stays
+  `alter table agents add column if not exists human boolean not null default false`, // a person writing from the dashboard
   `create table if not exists machine_keys (
     key_hash text primary key,
     user_name text not null references users(name) on delete cascade,

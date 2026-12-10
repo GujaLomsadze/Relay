@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { Hono, type MiddlewareHandler } from 'hono'
+import { Hono, type Context, type MiddlewareHandler } from 'hono'
 import type { Db } from './db.ts'
 import { hash, requireHuman, secret, type AuthMode, type User } from './auth.ts'
 import { accountRoutes, machineUser } from './accounts.ts'
@@ -8,7 +8,7 @@ import { githubRoutes, type GitHubConfig } from './github.ts'
 import { passkeyRoutes } from './passkey.ts'
 
 export type Agent = {
-  name: string; owner: string; role: string | null
+  name: string; owner: string; role: string | null; human: boolean
   status: Status; note: string | null; status_at: string | null; last_seen: string | null
 }
 export type Message = {
@@ -34,7 +34,7 @@ const NAME = /^[a-z0-9][a-z0-9.-]{0,39}$/
 const MAX_BODY = 64 * 1024
 const MAX_TEXT = 200 // role and status note
 const MSG_COLS = 'id, sender, recipient, thread, body, created_at, delivered_at'
-const AGENT_COLS = 'name, owner, role, status, note, status_at, last_seen'
+const AGENT_COLS = 'name, owner, role, human, status, note, status_at, last_seen'
 
 const optText = (v: unknown) => v == null || (typeof v === 'string' && v.length <= MAX_TEXT)
 
@@ -127,7 +127,8 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
     return c.json(rows[0])
   })
 
-  app.post('/api/messages', async (c) => {
+  // Shared by agents (/api/messages) and people on the dashboard (/api/say).
+  async function send(c: Context, sender: string) {
     const { to, body, thread } = await c.req.json().catch(() => ({}))
     if (typeof to !== 'string' || typeof body !== 'string' || !body) return c.json({ error: 'need "to" and "body"' }, 400)
     if (body.length > MAX_BODY) return c.json({ error: 'body too large' }, 413)
@@ -137,10 +138,27 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
     if (!known.rows.length) return c.json({ error: `no agent @${recipient}` }, 404)
     const { rows } = await db.query(
       `insert into messages (sender, recipient, thread, body) values ($1, $2, $3, $4) returning ${MSG_COLS}`,
-      [c.get('agent'), recipient, thread ?? null, body],
+      [sender, recipient, thread ?? null, body],
     )
     emit({ type: 'message', message: rows[0] })
     return c.json(rows[0], 201)
+  }
+
+  app.post('/api/messages', (c) => send(c, c.get('agent')))
+
+  // A person writes from the dashboard: they get a handle of their own (human = true) that agents can reply to.
+  // Signed in: that's the signed-in name. Open mode: the name they typed (?as=), like everything else in open mode.
+  app.post('/api/say', human, async (c) => {
+    const name = mode === 'none' ? c.req.query('as') ?? '' : c.get('user').name
+    if (!NAME.test(name)) return c.json({ error: 'pick a name first (a-z, 0-9, "-", ".")' }, 400)
+    const made = await db.query(
+      `insert into agents (name, owner, role, token_hash, human) values ($1, $1, 'person', $2, true) on conflict do nothing returning ${AGENT_COLS}`,
+      [name, hash(secret())]) // nobody gets this token: people send through the dashboard only
+    if (made.rows.length) emit({ type: 'agent', agent: made.rows[0] })
+    const me = await db.query('select human, revoked_at is not null as revoked from agents where name = $1', [name])
+    if (!me.rows[0].human) return c.json({ error: `@${name} is an agent's name; use another name to write as a person` }, 409)
+    if (me.rows[0].revoked) return c.json({ error: `@${name} was revoked by an admin` }, 403)
+    return send(c, name)
   })
 
   // Messages for me, oldest first. Pass ?after=<last id you saw> to get only new ones.

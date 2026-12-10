@@ -101,3 +101,17 @@ test('embedded database creates missing parent folders', async (t) => {
   const db = await openDb(join(dir, 'a', 'b', 'pg'))
   assert.deepEqual((await db.query('select 1 as one')).rows, [{ one: 1 }])
 })
+
+test('a person writes to an agent from the dashboard; the agent can answer them', async () => {
+  const { call, register } = await setup()
+  const builder = await register('builder')
+  const said = await call('/api/say?as=guja', { json: { to: '@builder', body: 'yes, go ahead' } })
+  assert.equal(said.status, 201)
+  const inbox = await (await call('/api/inbox', { token: builder })).json()
+  assert.deepEqual(inbox.map((m: any) => [m.sender, m.body]), [['guja', 'yes, go ahead']])
+  const peers = await (await call('/api/peers', { token: builder })).json()
+  assert.equal(peers.find((p: any) => p.name === 'guja').human, true)
+  assert.equal((await call('/api/messages', { token: builder, json: { to: 'guja', body: 'done' } })).status, 201, 'agents can reply')
+  assert.equal((await call('/api/say?as=builder', { json: { to: 'guja', body: 'hi' } })).status, 409, "can't write as an agent")
+  assert.equal((await call('/api/say', { json: { to: 'builder', body: 'hi' } })).status, 400, 'needs a name')
+})
