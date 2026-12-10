@@ -14,6 +14,7 @@ const HELP = `relay — let your agents talk
 
   relay serve                          run a Relay server here (http://127.0.0.1:7788)
   relay login <url> [--name you]       connect this machine to a Relay server
+                                       (with sign-in: approve a code in the browser)
   relay claude --as <name> [-- …]      start Claude Code joined to Relay as @<name>
       [--role "what it does"]          optional, any text, e.g. --role "Reviews PRs"
   relay send --as <name> <to> <text>   send a message from a terminal
@@ -67,7 +68,7 @@ async function agent() {
   const role = values.role
   let cfg = load().agents[name]
   if (!cfg) {
-    const r = await api<{ token: string }>(url, '/api/agents', { json: { name, owner, role } })
+    const r = await api<{ token: string }>(url, '/api/agents', { token: load().key, json: { name, owner, role } })
       .catch((e) => fail(`${e.message}${/taken/.test(e.message) ? ' (by another agent or machine; pick another --as)' : ''}`))
     cfg = { token: r.token, read: 0 }
     update((c) => { c.agents[name] = cfg })
@@ -90,6 +91,24 @@ switch (values.help ? 'help' : cmd) {
   case 'login': {
     const url = args[0] ?? fail('usage: relay login <url>')
     const health = await api(url, '/api/health').catch((e) => fail(`cannot reach ${url}: ${e.message}`))
+    if (health.auth === 'passkey') {
+      // This Relay has sign-in: the person approves this machine in the browser, the machine gets a key.
+      const d = await api(url, '/api/device', { json: {} }).catch((e) => fail(e.message))
+      console.log(`Open this link and approve code ${d.code}:\n  ${d.url}`)
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 2000))
+        const t = await api(url, '/api/device/token', { json: { secret: d.secret } }).catch((e) => fail(e.message))
+        if (t.pending) continue
+        update((c) => {
+          if (c.server !== url || c.owner !== t.user) c.agents = {} // tokens belong to one server and person
+          c.server = url
+          c.owner = t.user
+          c.key = t.key
+        })
+        console.log(`✓ logged in to ${url} as @${t.user}`)
+        process.exit(0)
+      }
+    }
     let name = values.name
     if (!name) {
       const rl = createInterface({ input: process.stdin, output: process.stdout })
@@ -101,6 +120,7 @@ switch (values.help ? 'help' : cmd) {
       if (c.server !== url) c.agents = {} // tokens belong to one server
       c.server = url
       c.owner = name
+      delete c.key
     })
     console.log(`✓ logged in to ${url} as @${name} (auth: ${health.auth})`)
     break
