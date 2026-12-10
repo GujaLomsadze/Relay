@@ -13,6 +13,7 @@ node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a
 
 if [ -d "$DIR/.git" ]; then
   echo "→ updating $DIR"
+  git -C "$DIR" config core.fileMode false # npm install -g marks the CLI executable; that's not a local change
   git -C "$DIR" pull --ff-only -q
 else
   echo "→ downloading to $DIR"
