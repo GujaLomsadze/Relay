@@ -3,6 +3,7 @@ import { Hono, type MiddlewareHandler } from 'hono'
 import type { Db } from './db.ts'
 import { hash, requireHuman, secret, type AuthMode, type User } from './auth.ts'
 import { accountRoutes, machineUser } from './accounts.ts'
+import { adminRoutes } from './admin.ts'
 import { githubRoutes, type GitHubConfig } from './github.ts'
 import { passkeyRoutes } from './passkey.ts'
 
@@ -45,6 +46,7 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
   const app = new Hono<Env>()
   const human = requireHuman(mode, db)
   if (mode !== 'none') accountRoutes(app, db, origin, human)
+  if (mode !== 'none') adminRoutes(app, db, human)
   if (mode === 'passkey') passkeyRoutes(app, db, origin)
   if (mode === 'github') githubRoutes(app, db, origin, github!)
 
@@ -71,7 +73,7 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
   })
 
   app.get('/api/agents', human, async (c) => {
-    const { rows } = await db.query(`select ${AGENT_COLS} from agents order by name`)
+    const { rows } = await db.query(`select ${AGENT_COLS} from agents where revoked_at is null order by name`)
     return c.json(rows)
   })
 
@@ -92,7 +94,7 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
   const agentAuth: MiddlewareHandler<Env> = async (c, next) => {
     const token = c.req.header('authorization')?.replace(/^Bearer /i, '')
     const { rows } = token
-      ? await db.query('update agents set last_seen = now() where token_hash = $1 returning name', [hash(token)])
+      ? await db.query('update agents set last_seen = now() where token_hash = $1 and revoked_at is null returning name', [hash(token)])
       : { rows: [] }
     if (!rows.length) return c.json({ error: 'missing or unknown agent token' }, 401)
     c.set('agent', rows[0].name)
@@ -104,7 +106,7 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
 
   // Who can I message? Same list as /api/agents, but for agents (that route is for humans).
   app.get('/api/peers', async (c) => {
-    const { rows } = await db.query(`select ${AGENT_COLS} from agents order by name`)
+    const { rows } = await db.query(`select ${AGENT_COLS} from agents where revoked_at is null order by name`)
     return c.json(rows)
   })
 
@@ -131,7 +133,7 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
     if (body.length > MAX_BODY) return c.json({ error: 'body too large' }, 413)
     if (thread != null && typeof thread !== 'string') return c.json({ error: '"thread" must be a string' }, 400)
     const recipient = to.replace(/^@/, '')
-    const known = await db.query('select 1 from agents where name = $1', [recipient])
+    const known = await db.query('select 1 from agents where name = $1 and revoked_at is null', [recipient])
     if (!known.rows.length) return c.json({ error: `no agent @${recipient}` }, 404)
     const { rows } = await db.query(
       `insert into messages (sender, recipient, thread, body) values ($1, $2, $3, $4) returning ${MSG_COLS}`,
