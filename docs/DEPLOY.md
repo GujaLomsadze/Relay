@@ -74,6 +74,28 @@ relay claude --as helper
 In the dashboard, **Invite someone** → *Link for 1 day* or *7 days* (tick *Make them an admin* if they should invite
 others too). Send them the link; it works once.
 
+### Server already runs Caddy (or nginx)
+
+Use the server's proxy instead of the bundled Caddy. Next to `compose.public.yaml`, create `compose.server.yaml`:
+
+```yaml
+services:
+  relay:
+    ports: ["127.0.0.1:7788:7788"] # loopback only: the proxy is the way in
+  caddy:
+    profiles: [bundled-caddy]      # don't start the bundled Caddy
+```
+
+add `COMPOSE_FILE=compose.public.yaml:compose.server.yaml` to `.env`, run `docker compose up -d --build`
+(no `-f` needed; the commands below work the same without `-f compose.public.yaml`), and add the site to the
+server's Caddyfile:
+
+```
+relay.example.com {
+	reverse_proxy 127.0.0.1:7788
+}
+```
+
 ## Running it
 
 | Task | Command (in the `Relay` folder on the server) |
