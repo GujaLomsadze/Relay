@@ -115,6 +115,10 @@ switch (values.help ? 'help' : cmd) {
     // Relay is attached to this one session only: nothing is added to your global Claude config.
     const child = spawn('claude', ['--mcp-config', mcpConfig, '--dangerously-load-development-channels', 'server:relay', ...passthrough], { stdio: 'inherit' })
     child.on('error', (e) => fail(`could not start claude: ${e.message}`))
+    // Pass kills on so claude never outlives relay. Ctrl-C already reaches claude through the terminal,
+    // so SIGINT is only kept from killing relay here: forwarding it would make claude see it twice.
+    for (const sig of ['SIGTERM', 'SIGHUP'] as const) process.on(sig, () => child.kill(sig))
+    process.on('SIGINT', () => {})
     child.on('exit', (code) => process.exit(code ?? 0))
     break
   }
