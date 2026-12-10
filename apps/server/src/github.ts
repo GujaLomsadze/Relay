@@ -66,6 +66,9 @@ export function githubRoutes(app: Hono<any>, db: Db, origin: string, cfg: GitHub
     if (!gh) return fail(c, 'GitHub sign-in failed, try again.')
 
     const name = gh.login.toLowerCase()
+    // An admin from RELAY_ADMINS whose account predates GitHub sign-in (e.g. made with a passkey): link it.
+    // Only for RELAY_ADMINS: anyone else with a matching GitHub name could otherwise take over an account.
+    if (admins.has(name)) await db.query('update users set github_id = $2 where name = $1 and github_id is null', [name, gh.id])
     const known = await db.query('select name from users where github_id = $1', [gh.id])
     if (!known.rows.length) {
       // First time here: an admin from RELAY_ADMINS, or someone with an invite (used up now).

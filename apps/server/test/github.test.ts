@@ -162,3 +162,13 @@ test('admin page: revoke, restore and delete agents; cancel invites; make admins
 function app(req: Awaited<ReturnType<typeof setup>>['req'], path: string, json: unknown, token: string) {
   return req(path, { json, token }).then((r) => r.res)
 }
+
+test('an admin account made before GitHub sign-in is linked for RELAY_ADMINS only', async () => {
+  const { db, req, signIn } = await setup()
+  await db.query(`insert into users (name, admin) values ('gujalomsadze', true), ('nika', false)`)
+  const guja = await signIn('GujaLomsadze')
+  assert.equal(guja.location, '/', 'linked, not "name already used"')
+  assert.deepEqual(await (await req('/api/auth/me', { cookie: guja.session })).res.json(), { name: 'gujalomsadze', admin: true })
+  const invite = (await createInvite(db, ORIGIN)).split('/invite/')[1]
+  assert.match(decodeURIComponent((await signIn('nika', `?invite=${invite}`)).location), /already used/, 'a non-admin is not linked')
+})
