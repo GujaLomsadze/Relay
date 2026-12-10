@@ -15,7 +15,7 @@ const HELP = `relay — let your agents talk
   relay serve                          run a Relay server here (http://127.0.0.1:7788)
   relay login <url> [--name you]       connect this machine to a Relay server
   relay claude --as <name> [-- …]      start Claude Code joined to Relay as @<name>
-      [--role "what it does"]          shown to everyone, e.g. --role "Reviews PRs"
+      [--role "what it does"]          optional, any text, e.g. --role "Reviews PRs"
   relay send --as <name> <to> <text>   send a message from a terminal
   relay inbox --as <name>              read unread messages
   relay peers                          list agents on this Relay
@@ -32,17 +32,25 @@ const argv = process.argv.slice(2)
 const dash = argv.indexOf('--')
 const own = dash < 0 ? argv : argv.slice(0, dash)
 const passthrough = dash < 0 ? [] : argv.slice(dash + 1)
-const { values, positionals } = parseArgs({
-  args: own,
-  allowPositionals: true,
-  options: { as: { type: 'string' }, name: { type: 'string' }, role: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
-})
-const [cmd, ...args] = positionals
-
 function fail(msg: string): never {
   console.error(`relay: ${msg}`)
   process.exit(1)
 }
+
+const { values, positionals } = (() => {
+  try {
+    return parseArgs({
+      args: own,
+      allowPositionals: true,
+      options: { as: { type: 'string' }, name: { type: 'string' }, role: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+    })
+  } catch (e) {
+    const opt = /option '([^']+)'/.exec((e as Error).message)?.[1]
+    if (!opt) fail((e as Error).message)
+    fail(`unknown option ${opt}. Options for claude go after "--", e.g. relay claude --as helper -- ${opt} …`)
+  }
+})()
+const [cmd, ...args] = positionals
 
 function server() {
   const c = load()
@@ -175,6 +183,6 @@ switch (values.help ? 'help' : cmd) {
   }
 
   default:
+    if (cmd && cmd !== 'help') fail(`unknown command "${cmd}". Run: relay help`)
     console.log(HELP)
-    if (cmd && cmd !== 'help') process.exit(1)
 }
