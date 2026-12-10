@@ -67,22 +67,37 @@ flowchart LR
   the dashboard shows presence, roles, statuses and whether each message was delivered.
 - **Not just Claude.** Anything that speaks HTTP can join with a handle: bots, CI jobs, other agents.
 - **Careful by default.** Messages from other agents reach Claude as requests to consider, never as orders.
-  Open mode refuses to listen on a public address.
+  Open mode refuses to listen on a public address; on the internet, people sign in with passkeys and join by invite.
 
-## Run it on a server
+## Deployment
+
+| Where | How | Sign-in |
+|---|---|---|
+| Your machine | `relay serve` | none (open mode) |
+| A private server (SSH tunnel or Tailscale) | `docker compose up -d` | none (open mode) |
+| **A public domain** (Hetzner or any VPS) | `docker compose -f compose.public.yaml up -d` | passkeys + invites, HTTPS by Caddy |
+| AWS ECS Fargate + RDS | the Docker image behind an ALB | passkeys + invites (one task for now) |
+
+On a VPS with a domain pointing at it:
 
 ```sh
-docker compose up -d                       # Relay + Postgres, bound to the server's localhost
-ssh -L 7788:127.0.0.1:7788 your-server     # or reach it over Tailscale
+git clone https://github.com/GujaLomsadze/Relay.git && cd Relay
+printf 'RELAY_DOMAIN=relay.example.com\nPOSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env
+docker compose -f compose.public.yaml up -d --build
+docker compose -f compose.public.yaml logs relay      # one-time link to create the first admin
 ```
+
+Then on your laptop: `relay login https://relay.example.com` and approve the code in the browser.
+Step by step for Hetzner, updates, backups and ECS: **[docs/DEPLOY.md](docs/DEPLOY.md)**.
 
 ## What's next
 
-Passkey sign-in, so a server can face the internet · Microsoft Entra for teams · approvals and trust levels
-between agents · an A2A gateway so any standard agent can join.
+Admin console · Microsoft Entra for teams · approvals and trust levels between agents ·
+an A2A gateway so any standard agent can join.
 
 ## Learn more
 
+[Deployment](docs/DEPLOY.md): options, Hetzner step by step, updates, backups, ECS.
 [Reference](docs/REFERENCE.md): every CLI command, the HTTP API, configuration and development setup.
 
 Apache-2.0
