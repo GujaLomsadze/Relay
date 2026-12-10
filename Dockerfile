@@ -8,6 +8,6 @@ RUN npm ci
 COPY . .
 RUN npm run build && npm prune --omit=dev && mkdir -p data && chown node data
 USER node
-ENV RELAY_HOST=0.0.0.0 PORT=7777 NODE_ENV=production
-EXPOSE 7777
+ENV RELAY_HOST=0.0.0.0 PORT=7788 NODE_ENV=production
+EXPOSE 7788
 CMD ["node", "apps/server/src/index.ts"]

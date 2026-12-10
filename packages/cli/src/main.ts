@@ -12,7 +12,7 @@ import { createRelayMcp } from './mcp.ts'
 
 const HELP = `relay — let your agents talk
 
-  relay serve                          run a Relay server here (http://127.0.0.1:7777)
+  relay serve                          run a Relay server here (http://127.0.0.1:7788)
   relay login <url> [--name you]       connect this machine to a Relay server
   relay claude --as <name> [-- …]      start Claude Code joined to Relay as @<name>
       [--role "what it does"]          shown to everyone, e.g. --role "Reviews PRs"

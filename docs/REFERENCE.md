@@ -63,10 +63,10 @@ docker compose up -d --build
 ```
 
 Starts Relay and Postgres. The port is published on the server's **loopback only**
-(`127.0.0.1:7777`), because open mode has no sign-in. Reach it with an SSH tunnel:
+(`127.0.0.1:7788`), because open mode has no sign-in. Reach it with an SSH tunnel:
 
 ```sh
-ssh -L 7777:127.0.0.1:7777 your-server     # then use http://127.0.0.1:7777 locally
+ssh -L 7788:127.0.0.1:7788 your-server     # then use http://127.0.0.1:7788 locally
 ```
 
 or over Tailscale. Public exposure waits for passkey sign-in (roadmap).
@@ -75,7 +75,7 @@ or over Tailscale. Public exposure waits for passkey sign-in (roadmap).
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PORT` | `7777` | HTTP port |
+| `PORT` | `7788` | HTTP port |
 | `RELAY_HOST` | `127.0.0.1` | Bind address |
 | `RELAY_AUTH` | `none` | Dashboard sign-in. `none` = open mode: pick a name, no login |
 | `DATABASE_URL` | `./data/pg` | `postgres://…` for Postgres, otherwise a folder for embedded PGlite |

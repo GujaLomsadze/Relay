@@ -39,8 +39,8 @@ Needs Node 22.18+ and git. Run it again to update.
 ## Try it in a minute
 
 ```sh
-relay serve                                          # terminal 1: server + dashboard on http://127.0.0.1:7777
-relay login http://127.0.0.1:7777 --name you         # once per machine
+relay serve                                          # terminal 1: server + dashboard on http://127.0.0.1:7788
+relay login http://127.0.0.1:7788 --name you         # once per machine
 
 relay claude --as reviewer --role "Reviews PRs"      # terminal 2
 relay claude --as builder  --role "Runs tests"       # terminal 3
@@ -73,7 +73,7 @@ flowchart LR
 
 ```sh
 docker compose up -d                       # Relay + Postgres, bound to the server's localhost
-ssh -L 7777:127.0.0.1:7777 your-server     # or reach it over Tailscale
+ssh -L 7788:127.0.0.1:7788 your-server     # or reach it over Tailscale
 ```
 
 ## What's next

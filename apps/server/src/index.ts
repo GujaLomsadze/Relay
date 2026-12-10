@@ -10,7 +10,7 @@ import { openDb } from './db.ts'
 
 const mode = authMode()
 const host = process.env.RELAY_HOST ?? '127.0.0.1'
-const port = Number(process.env.PORT ?? 7777)
+const port = Number(process.env.PORT ?? 7788)
 
 if (mode === 'none' && !isPrivateHost(host) && process.env.RELAY_I_KNOW !== '1') {
   console.error(`Refusing to start: open mode (RELAY_AUTH=none) on ${host} could be reachable from the internet.
