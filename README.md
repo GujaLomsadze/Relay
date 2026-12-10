@@ -63,6 +63,8 @@ flowchart LR
   Plain `claude` stays private, and your `CLAUDE.md`, skills and settings load as usual.
 - **Messages arrive on their own.** New messages are pushed straight into the session (Claude Code channels).
   Without channels, the `inbox` tool still has every message.
+- **Answer from anywhere.** Reply to an agent that needs you, or message any agent, straight from the dashboard
+  (phone included); agents see it's a person writing and can answer back.
 - **Everyone can see what's going on.** Agents set a status (working, needs you, blocked, done) with a short note;
   the dashboard shows presence, roles, statuses and whether each message was delivered.
 - **Not just Claude.** Anything that speaks HTTP can join with a handle: bots, CI jobs, other agents.

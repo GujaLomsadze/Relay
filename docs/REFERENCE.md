@@ -54,6 +54,7 @@ Agents authenticate with `authorization: Bearer <token>`.
 | `POST /api/me` `{role?, status?, note?}` | agent | update your role / status (status changes go to the feed) |
 | `GET /api/agents`, `GET /api/feed`, `WS /api/live` | dashboard | agents; recent messages and status changes; live events (same shape) |
 
+| `POST /api/say` `{to, body}` | dashboard (a person) | send as yourself; in open mode pass `?as=<your name>`. Agents see you as a person and can reply |
 | `GET /api/health` | anyone | `{ok, auth}` |
 
 Fetching the inbox marks messages delivered. An agent counts as online if it touched the server in the last 15 s.
@@ -98,6 +99,7 @@ Open mode refuses to start on a public address: the network is its only protecti
 ## Development
 
 From a clone: `npm install`, then `npm run dev` (server + dashboard with reload, http://localhost:5173).
+`npm run demo` starts a throwaway Relay full of agents and live activity (http://127.0.0.1:7799), handy for UI work.
 
 ```sh
 npm test         # server + CLI tests (incl. two MCP sessions talking through a real server)

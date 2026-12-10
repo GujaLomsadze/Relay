@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 
 type Status = 'idle' | 'working' | 'needs_you' | 'blocked' | 'done'
 type Agent = {
-  name: string; owner: string; role: string | null
+  name: string; owner: string; role: string | null; human?: boolean // human: a person writing from the dashboard
   status: Status; note: string | null; status_at: string | null; last_seen: string | null
 }
 type Message = {
@@ -259,7 +259,9 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
     return () => { stopped = true; clearInterval(tick); clearTimeout(retry); ws.close() }
   }, [])
 
-  const all = Object.values(agents)
+  const all = Object.values(agents).filter((a) => !a.human)
+  // People write as themselves; in open mode that's the name they typed.
+  const say = (to: string, body: string) => post(`/api/say${auth === 'none' ? `?as=${encodeURIComponent(name)}` : ''}`, { to, body })
   // Online first, then the ones that need a human, then by name.
   const rank = (a: Agent) => (online(a, now) ? 0 : 2) + (a.status === 'needs_you' ? 0 : 1)
   const sorted = [...all].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
@@ -268,7 +270,7 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
   const shown = items.filter((i) => filter === 'all' || (filter === 'messages' ? i.kind === 'message' : i.kind === 'status'))
 
   return (
-    <>
+    <div className="shell">
       {auth === 'none' && (
         <div className="banner" role="status"><b>Open mode</b> — anyone on this network can join with any name.</div>
       )}
@@ -288,19 +290,24 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
             : <p className="hint" style={{ padding: '0 12px' }}>No agents yet — see “Connect a session”.</p>}
         </nav>
         <main className="main">
+          {(device || needs.length > 0) && <div className="alerts">
             {device && <ApproveDevice code={device} />}
             {needs.length > 0 && (
               <section className="card attention" aria-label="Needs attention">
-                <h2 style={{ fontSize: 18 }}>Needs you</h2>
+                <h2 style={{ fontSize: 18 }}>Needs you <span className="count faint">{needs.length}</span></h2>
                 {needs.map((a) => (
                   <div key={a.name} className="need">
-                    <span className={STATUS[a.status].cls}>{STATUS[a.status].label}</span>
-                    <span className="mono">@{a.name}</span>
-                    {a.note && <p>{a.note}</p>}
+                    <div className="need-head">
+                      <span className={STATUS[a.status].cls}>{STATUS[a.status].label}</span>
+                      <span className="mono">@{a.name}</span>
+                      {a.note && <p>{a.note}</p>}
+                    </div>
+                    <Reply to={a.name} say={say} />
                   </div>
                 ))}
               </section>
             )}
+          </div>}
           <section className="feed" aria-label="Live feed">
             <header>
               <div>
@@ -318,12 +325,13 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
             {shown.length === 0 ? <div className="empty">Nothing here yet. Start two sessions and let them talk.</div> : (
               <ol className="items" aria-live="polite">
                 {[...shown].reverse().map((i) => i.kind === 'message'
-                  ? <MessageItem key={itemKey(i)} m={i.m} fresh={fresh.has(itemKey(i))} to={agents[i.m.recipient]} from={agents[i.m.sender]} now={now} />
+                  ? <MessageItem key={itemKey(i)} m={i.m} fresh={fresh.has(itemKey(i))} to={agents[i.m.recipient]} from={agents[i.m.sender]} now={now} me={name} />
                   : <StatusItem key={itemKey(i)} s={i.s} fresh={fresh.has(itemKey(i))} />)}
               </ol>
             )}
           </section>
           <aside className="aside">
+            {all.length > 0 && <Compose agents={sorted} say={say} />}
             <section className="card">
               <h2 style={{ fontSize: 18 }}>Connect a session</h2>
               <p>Only sessions you start this way join Relay. Plain <code>claude</code> stays private.</p>
@@ -335,6 +343,71 @@ relay claude --as helper`}</pre>
           </aside>
         </main>
       </div>
+    </div>
+  )
+}
+
+type Say = (to: string, body: string) => Promise<unknown>
+
+// One line under a "Needs you" entry: answer that agent without leaving the dashboard.
+function Reply({ to, say }: { to: string; say: Say }) {
+  const [body, setBody] = useState('')
+  const [note, setNote] = useState('')
+  return (
+    <form className="reply" onSubmit={(e) => {
+      e.preventDefault()
+      if (body.trim()) say(to, body.trim()).then(() => { setBody(''); setNote('Sent ✓') }, (err) => setNote(problem(err)))
+    }}>
+      <input value={body} onChange={(e) => { setBody(e.target.value); setNote('') }} placeholder={`Reply to @${to}…`} aria-label={`Reply to @${to}`} />
+      <button className="filter" disabled={!body.trim()}>Send</button>
+      {note && <span className="hint" role="status">{note}</span>}
+    </form>
+  )
+}
+
+function Compose({ agents, say }: { agents: Agent[]; say: Say }) {
+  const [to, setTo] = useState('')
+  const [body, setBody] = useState('')
+  const [note, setNote] = useState('')
+  const target = to || agents[0].name
+  const submit = () => {
+    if (body.trim()) say(target, body.trim()).then(() => { setBody(''); setNote(`Sent to @${target} ✓`) }, (err) => setNote(problem(err)))
+  }
+  return (
+    <section className="card compose">
+      <h2 style={{ fontSize: 18 }}>Send a message</h2>
+      <form onSubmit={(e) => { e.preventDefault(); submit() }}>
+        <select value={target} onChange={(e) => setTo(e.target.value)} aria-label="To">
+          {agents.map((a) => <option key={a.name} value={a.name}>@{a.name}{a.role ? ` · ${a.role}` : ''}</option>)}
+        </select>
+        <textarea value={body} rows={3} placeholder="Write to an agent… (Ctrl+Enter sends)" aria-label="Message"
+          onChange={(e) => { setBody(e.target.value); setNote('') }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submit() } }} />
+        <div className="row-end">
+          {note && <span className="hint" role="status">{note}</span>}
+          <button className="primary small" disabled={!body.trim()}>Send</button>
+        </div>
+      </form>
+    </section>
+  )
+}
+
+// `code` and **bold**; everything else exactly as typed (line breaks are kept by CSS). No HTML is ever injected.
+function Rich({ text }: { text: string }) {
+  return <>{text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g).map((part, i) =>
+    part.length > 2 && part.startsWith('`') && part.endsWith('`') ? <code key={i}>{part.slice(1, -1)}</code>
+      : part.length > 4 && part.startsWith('**') && part.endsWith('**') ? <b key={i}>{part.slice(2, -2)}</b>
+      : part)}</>
+}
+
+// Long messages fold to a few lines; the whole text is one click away.
+function Body({ text }: { text: string }) {
+  const long = text.length > 360 || text.split('\n').length > 5
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <p className={long && !open ? 'body clamp' : 'body'}><Rich text={text} /></p>
+      {long && <button className="more" onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show more'}</button>}
     </>
   )
 }
@@ -355,7 +428,7 @@ function AgentRow({ a, now, mine }: { a: Agent; now: number; mine: boolean }) {
   )
 }
 
-function MessageItem({ m, fresh, from, to, now }: { m: Message; fresh: boolean; from?: Agent; to?: Agent; now: number }) {
+function MessageItem({ m, fresh, from, to, now, me }: { m: Message; fresh: boolean; from?: Agent; to?: Agent; now: number; me: string }) {
   const delivery = m.delivered_at ? { label: 'delivered', cls: 'chip done' }
     : online(to, now) ? { label: 'sending', cls: 'chip working' } : { label: 'waiting', cls: 'chip' }
   return (
@@ -363,11 +436,11 @@ function MessageItem({ m, fresh, from, to, now }: { m: Message; fresh: boolean; 
       <time dateTime={m.created_at}>{time(m.created_at)}</time>
       <div>
         <div className="route">
-          @{m.sender}{from?.role && <span className="faint"> ({from.role})</span>}
-          <span className="faint"> → </span>@{m.recipient}
+          @{m.sender}{from?.human && <span className="faint">{m.sender === me ? ' (you)' : ' (person)'}</span>}
+          <span className="faint"> → </span>@{m.recipient}{to?.human && m.recipient === me && <span className="faint"> (you)</span>}
           {m.thread && <span className="faint"> · {m.thread}</span>}
         </div>
-        <p>{m.body}</p>
+        <Body text={m.body} />
       </div>
       <span className={delivery.cls} title={m.delivered_at ? `delivered ${time(m.delivered_at)}` : 'not picked up yet'}>{delivery.label}</span>
     </li>
