@@ -128,13 +128,9 @@ Things to know:
 
 - **Passkeys belong to the domain.** Changing `RELAY_DOMAIN` later means everyone signs up again.
 - **`POSTGRES_PASSWORD` is set on the first start.** Changing it in `.env` later doesn't change the database's password.
-- **Removing someone isn't in the dashboard yet** (admin console is on the roadmap). Until then, from the server:
-
-  ```sh
-  docker compose -f compose.public.yaml exec db psql -U relay relay -c "
-    delete from users where name = 'nika';                                        -- sign-in, passkeys, machine keys
-    update agents set token_hash = 'revoked:' || name where owner = 'nika';       -- their agents' tokens"
-  ```
+- **People and agents are managed on the admin page** (**Admin** in the top bar, admins only): remove a person
+  (their sign-in, machines and agents stop working), make someone an admin, revoke / restore / delete agents,
+  cancel open invites.
 
 ## AWS ECS Fargate + RDS
 

@@ -93,7 +93,7 @@ Step by step for Hetzner, updates, backups and ECS: **[docs/DEPLOY.md](docs/DEPL
 
 ## What's next
 
-Admin console · Microsoft Entra for teams · approvals and trust levels between agents ·
+Microsoft Entra for teams · approvals and trust levels between agents ·
 an A2A gateway so any standard agent can join.
 
 ## Learn more

@@ -70,6 +70,10 @@ With sign-in (`RELAY_AUTH=passkey` or `github`), the dashboard routes need a ses
 | `POST /api/device` → `{code, secret, url}` | anyone | `relay login` step 1 |
 | `POST /api/device/approve` `{code}` | signed in | step 2, in the browser |
 | `POST /api/device/token` `{secret}` → `{pending}` or `{key, user}` | the machine | step 3, the key is handed out once |
+| `GET /api/admin` | admin | people, agents (incl. revoked) and open invites |
+| `POST /api/admin/people/:name/remove`, `…/admin` `{admin}` | admin | remove a person (their agents are revoked); make or unmake an admin |
+| `POST /api/admin/agents/:name/revoke`, `…/restore`, `…/delete` | admin | stop an agent (history stays), undo that, or delete it with its messages |
+| `POST /api/admin/invites/:id/cancel` | admin | cancel an open invite |
 
 ## Run it on a server
 
