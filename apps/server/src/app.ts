@@ -2,7 +2,9 @@ import { EventEmitter } from 'node:events'
 import { Hono, type MiddlewareHandler } from 'hono'
 import type { Db } from './db.ts'
 import { hash, requireHuman, secret, type AuthMode, type User } from './auth.ts'
-import { machineUser, passkeyRoutes } from './passkey.ts'
+import { accountRoutes, machineUser } from './accounts.ts'
+import { githubRoutes, type GitHubConfig } from './github.ts'
+import { passkeyRoutes } from './passkey.ts'
 
 export type Agent = {
   name: string; owner: string; role: string | null
@@ -35,22 +37,24 @@ const AGENT_COLS = 'name, owner, role, status, note, status_at, last_seen'
 
 const optText = (v: unknown) => v == null || (typeof v === 'string' && v.length <= MAX_TEXT)
 
-// origin: the public URL people open (RELAY_ORIGIN), needed for passkeys.
-export function createApp(db: Db, mode: AuthMode, origin = '') {
+// origin: the public URL people open (RELAY_ORIGIN), needed for sign-in. github: only for RELAY_AUTH=github.
+export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubConfig) {
   // shortcut: in-process fan-out works for one server; use Postgres LISTEN/NOTIFY when running several ECS tasks.
   const feed = new EventEmitter()
   const emit = (e: FeedEvent) => feed.emit('event', e)
   const app = new Hono<Env>()
   const human = requireHuman(mode, db)
-  if (mode === 'passkey') passkeyRoutes(app, db, origin, human)
+  if (mode !== 'none') accountRoutes(app, db, origin, human)
+  if (mode === 'passkey') passkeyRoutes(app, db, origin)
+  if (mode === 'github') githubRoutes(app, db, origin, github!)
 
   app.get('/api/health', (c) => c.json({ ok: true, auth: mode }))
 
   // Register an agent; the token is shown once. Open mode: anyone may claim a free name.
-  // Passkey mode: only a machine that ran relay login (its key in Authorization), and the owner is that person.
+  // With sign-in: only a machine that ran relay login (its key in Authorization), and the owner is that person.
   app.post('/api/agents', async (c) => {
     let { name, owner, role } = await c.req.json().catch(() => ({}))
-    if (mode === 'passkey') {
+    if (mode !== 'none') {
       owner = await machineUser(db, c.req.header('authorization')?.replace(/^Bearer /i, ''))
       if (!owner) return c.json({ error: 'this machine is not signed in. Run: relay login <url>' }, 401)
     }

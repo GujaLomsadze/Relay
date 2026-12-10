@@ -20,16 +20,27 @@ Bind to a private address (RELAY_HOST=127.0.0.1 / LAN / Tailscale IP), or set RE
 
 // The public URL people open, e.g. https://relay.example.com. Passkeys are bound to it.
 const origin = (process.env.RELAY_ORIGIN ?? '').replace(/\/+$/, '')
-if (mode === 'passkey' && !/^https?:\/\/[^/]+$/.test(origin)) {
-  console.error('RELAY_AUTH=passkey needs RELAY_ORIGIN, the URL people open, e.g. RELAY_ORIGIN=https://relay.example.com')
+if (mode !== 'none' && !/^https?:\/\/[^/]+$/.test(origin)) {
+  console.error(`RELAY_AUTH=${mode} needs RELAY_ORIGIN, the URL people open, e.g. RELAY_ORIGIN=https://relay.example.com`)
+  process.exit(1)
+}
+const github = {
+  clientId: process.env.GITHUB_CLIENT_ID ?? '',
+  clientSecret: process.env.GITHUB_CLIENT_SECRET ?? '',
+  admins: (process.env.RELAY_ADMINS ?? '').split(',').filter((l) => l.trim()),
+}
+if (mode === 'github' && (!github.clientId || !github.clientSecret)) {
+  console.error(`RELAY_AUTH=github needs GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET from a GitHub OAuth app
+whose callback URL is ${origin}/api/auth/github/callback (see docs/DEPLOY.md)`)
   process.exit(1)
 }
 
 const db = await openDb(process.env.DATABASE_URL ?? './data/pg')
-const { app, feed, human } = createApp(db, mode, origin)
+const { app, feed, human } = createApp(db, mode, origin, github)
 
-// Nobody has signed up yet: print a fresh one-time link for the first admin.
-if (mode === 'passkey' && !(await db.query('select 1 from users limit 1')).rows.length) {
+// Nobody has signed up yet (and no RELAY_ADMINS for GitHub): print a fresh one-time link for the first admin.
+const adminsByName = mode === 'github' && github.admins.length > 0
+if (mode !== 'none' && !adminsByName && !(await db.query('select 1 from users limit 1')).rows.length) {
   console.log(`\nNo accounts yet. Create the first admin (link works once, for 1 day):\n  ${await createInvite(db, origin, { admin: true })}\n`)
 }
 const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app })

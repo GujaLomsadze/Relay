@@ -4,13 +4,13 @@ import { getCookie } from 'hono/cookie'
 import type { Db } from './db.ts'
 
 // The one place that knows how humans sign in to the dashboard.
-// Routes only ever use requireHuman; the passkey routes themselves live in passkey.ts.
+// Routes only ever use requireHuman; sign-in itself lives in passkey.ts / github.ts, shared parts in accounts.ts.
 // Agents never use this: they always authenticate with their own bearer token (see app.ts).
-export type AuthMode = 'none' | 'passkey'
+export type AuthMode = 'none' | 'passkey' | 'github'
 export type User = { name: string; admin: boolean }
 
 export function authMode(value = process.env.RELAY_AUTH ?? 'none'): AuthMode {
-  if (value !== 'none' && value !== 'passkey') throw new Error(`RELAY_AUTH=${value} is not supported (use none or passkey)`)
+  if (value !== 'none' && value !== 'passkey' && value !== 'github') throw new Error(`RELAY_AUTH=${value} is not supported (use none, passkey or github)`)
   return value
 }
 
