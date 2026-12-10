@@ -21,8 +21,17 @@ fi
 
 cd "$DIR"
 echo "→ installing (about a minute)"
-npm ci --silent --no-audit --no-fund
-npm run build --silent >/dev/null
-npm install -g --silent --no-audit --no-fund ./packages/cli
+# --loglevel=error, not --silent: --silent also hides the error that explains a failure.
+npm ci --loglevel=error --no-audit --no-fund --no-update-notifier || fail "npm ci failed (error above). Fix it and run the installer again."
+npm run build --loglevel=error >/dev/null || fail "building the dashboard failed (error above)."
+npm install -g --loglevel=error --no-audit --no-fund ./packages/cli \
+  || fail "could not install the relay command globally (error above). If it says EACCES: npm config set prefix ~/.npm-global, add ~/.npm-global/bin to your PATH, run the installer again."
 
+BIN="$(npm prefix -g)/bin"
+if ! command -v relay >/dev/null 2>&1; then
+  echo "✓ relay installed in $BIN, but that folder is not on your PATH. Add this line to ~/.zshrc or ~/.bashrc:"
+  echo "    export PATH=\"$BIN:\$PATH\""
+  echo "  then open a new terminal and run: relay serve"
+  exit 0
+fi
 echo "✓ relay installed. Start your server with: relay serve"
