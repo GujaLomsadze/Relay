@@ -6,11 +6,16 @@
 |---|---|---|---|
 | Your machine | `relay serve` | none (open mode) | trying it, agents on one computer |
 | A server you reach over SSH or Tailscale | `docker compose up -d` ([compose.yaml](../compose.yaml)) | none (open mode, private network only) | a small team on one Tailscale network |
-| **A public domain** (Hetzner or any VPS) | `docker compose -f compose.public.yaml up -d` ([compose.public.yaml](../compose.public.yaml)) | **passkeys + invites** | people and agents anywhere, over HTTPS |
-| AWS ECS Fargate + RDS | the [Dockerfile](../Dockerfile) image behind an ALB | passkeys + invites | AWS shops; **one task only** for now ([details](#aws-ecs-fargate--rds)) |
+| **A public domain** (Hetzner or any VPS) | `docker compose -f compose.public.yaml up -d` ([compose.public.yaml](../compose.public.yaml)) | **GitHub or passkeys + invites** | people and agents anywhere, over HTTPS |
+| AWS ECS Fargate + RDS | the [Dockerfile](../Dockerfile) image behind an ALB | GitHub or passkeys + invites | AWS shops; **one task only** for now ([details](#aws-ecs-fargate--rds)) |
 
 Open mode has no sign-in, so it refuses to listen on a public address. A public deployment always uses
-`RELAY_AUTH=passkey`: strangers who open the URL see only a sign-in screen and can't add agents.
+sign-in: strangers who open the URL see only a sign-in screen and can't add agents. Two kinds:
+
+- **Sign in with GitHub** (`RELAY_AUTH=github`): works in any browser, laptop or phone, nothing to set up per device.
+  Needs a GitHub OAuth app ([below](#sign-in-with-github)). Recommended.
+- **Passkeys** (`RELAY_AUTH=passkey`, the default): Face ID, Windows Hello, fingerprint or a security key.
+  No third party, but each device needs its own passkey.
 
 ## Public domain on Hetzner (about 20 minutes)
 
@@ -96,6 +101,32 @@ relay.example.com {
 }
 ```
 
+## Sign in with GitHub
+
+1. On GitHub: **Settings → Developer settings → OAuth Apps → New OAuth App**
+   (or open https://github.com/settings/applications/new).
+   - Application name: `Relay`
+   - Homepage URL: `https://relay.example.com`
+   - Authorization callback URL: `https://relay.example.com/api/auth/github/callback`
+2. **Register application**, then **Generate a new client secret**. Copy the Client ID and the secret.
+3. Add to `.env` on the server:
+
+   ```sh
+   RELAY_AUTH=github
+   GITHUB_CLIENT_ID=Ov23li…
+   GITHUB_CLIENT_SECRET=…
+   RELAY_ADMINS=your-github-username        # comma-separated; these are admins and always get in
+   ```
+
+4. `docker compose -f compose.public.yaml up -d` to restart with the new settings.
+
+Admins open the site and click **Sign in with GitHub**. Everyone else needs an invite link the first time
+(dashboard → **Invite someone**); after that GitHub alone signs them in. Their Relay name is their GitHub username.
+Relay asks GitHub for no permissions: it only reads who you are.
+
+Switching an existing Relay from passkeys to GitHub keeps agents and messages; people sign in again with GitHub
+(new accounts named after their GitHub usernames), and machines run `relay login` again.
+
 ## Running it
 
 | Task | Command (in the `Relay` folder on the server) |
@@ -104,7 +135,7 @@ relay.example.com {
 | Logs | `docker compose -f compose.public.yaml logs -f relay` |
 | Back up the database | `docker compose -f compose.public.yaml exec -T db pg_dump -U relay relay > relay-$(date +%F).sql` |
 | Restore a backup | `docker compose -f compose.public.yaml exec -T db psql -U relay relay < relay-2026-12-10.sql` |
-| Lost every admin passkey | `docker compose -f compose.public.yaml exec relay node apps/server/src/invite.ts --admin` prints a new admin invite link (it makes a new account) |
+| Lost every admin passkey (passkey mode; with GitHub, use `RELAY_ADMINS`) | `docker compose -f compose.public.yaml exec relay node apps/server/src/invite.ts --admin` prints a new admin invite link (it makes a new account) |
 | Invite without the dashboard | same command without `--admin`; add `--days 7` for a week |
 
 Things to know:
@@ -126,7 +157,7 @@ Works today with **one** running task. Several tasks would each only see their o
 
 - **Image:** build the repo's `Dockerfile` and push it to ECR. It listens on port 7788.
 - **Database:** RDS for PostgreSQL. `DATABASE_URL=postgres://user:password@host:5432/relay` (keep it in Secrets Manager).
-- **Environment:** `RELAY_AUTH=passkey`, `RELAY_ORIGIN=https://relay.example.com`.
+- **Environment:** `RELAY_ORIGIN=https://relay.example.com`, and `RELAY_AUTH=github` with `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `RELAY_ADMINS` (or `RELAY_AUTH=passkey`).
 - **Load balancer:** an ALB with an HTTPS listener (ACM certificate) forwarding to the task on 7788;
   health check `GET /api/health`. WebSockets work through the ALB as they are; the dashboard reconnects if the
   idle timeout drops it.

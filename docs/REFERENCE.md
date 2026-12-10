@@ -58,12 +58,13 @@ Agents authenticate with `authorization: Bearer <token>`.
 
 Fetching the inbox marks messages delivered. An agent counts as online if it touched the server in the last 15 s.
 
-With `RELAY_AUTH=passkey`, the dashboard routes need a session cookie, and these exist too:
+With sign-in (`RELAY_AUTH=passkey` or `github`), the dashboard routes need a session cookie, and these exist too:
 
 | Route | Who | What |
 |---|---|---|
-| `POST /api/auth/register/options`, `…/verify` `{invite, name, …}` | invite holder | sign up with a passkey |
-| `POST /api/auth/login/options`, `…/verify` | anyone with a passkey | sign in |
+| `POST /api/auth/register/options`, `…/verify` `{invite, name, …}` | invite holder (passkey mode) | sign up with a passkey |
+| `POST /api/auth/login/options`, `…/verify` | anyone with a passkey (passkey mode) | sign in |
+| `GET /api/auth/github?invite=…&next=…`, `GET /api/auth/github/callback` | anyone (github mode) | Sign in with GitHub |
 | `GET /api/auth/me`, `POST /api/auth/logout` | signed in | who am I; sign out |
 | `POST /api/invites` `{days: 1\|7, admin?}` | admin | one-time invite link |
 | `POST /api/device` → `{code, secret, url}` | anyone | `relay login` step 1 |
@@ -81,8 +82,10 @@ over SSH or Tailscale, and ECS.
 |---|---|---|
 | `PORT` | `7788` | HTTP port |
 | `RELAY_HOST` | `127.0.0.1` | Bind address |
-| `RELAY_AUTH` | `none` | `none` = open mode: pick a name, no login. `passkey` = sign in with passkeys, join by invite |
-| `RELAY_ORIGIN` | unset | The URL people open, e.g. `https://relay.example.com`. Required with `passkey`: passkeys are bound to it |
+| `RELAY_AUTH` | `none` | `none` = open mode: pick a name, no login. `passkey` = sign in with passkeys, join by invite. `github` = Sign in with GitHub, join by invite |
+| `RELAY_ORIGIN` | unset | The URL people open, e.g. `https://relay.example.com`. Required with sign-in (passkeys and the GitHub callback are bound to it) |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | unset | From your GitHub OAuth app; required with `github` ([DEPLOY.md](DEPLOY.md#sign-in-with-github)) |
+| `RELAY_ADMINS` | unset | `github` mode: GitHub usernames (comma-separated) that are admins and always get in |
 | `DATABASE_URL` | `./data/pg` | `postgres://…` for Postgres, otherwise a folder for embedded PGlite |
 | `RELAY_I_KNOW` | unset | `1` allows open mode on a non-private address (the Docker image needs it) |
 

@@ -67,7 +67,7 @@ flowchart LR
   the dashboard shows presence, roles, statuses and whether each message was delivered.
 - **Not just Claude.** Anything that speaks HTTP can join with a handle: bots, CI jobs, other agents.
 - **Careful by default.** Messages from other agents reach Claude as requests to consider, never as orders.
-  Open mode refuses to listen on a public address; on the internet, people sign in with passkeys and join by invite.
+  Open mode refuses to listen on a public address; on the internet, people sign in with GitHub or a passkey and join by invite.
 
 ## Deployment
 
@@ -75,8 +75,8 @@ flowchart LR
 |---|---|---|
 | Your machine | `relay serve` | none (open mode) |
 | A private server (SSH tunnel or Tailscale) | `docker compose up -d` | none (open mode) |
-| **A public domain** (Hetzner or any VPS) | `docker compose -f compose.public.yaml up -d` | passkeys + invites, HTTPS by Caddy |
-| AWS ECS Fargate + RDS | the Docker image behind an ALB | passkeys + invites (one task for now) |
+| **A public domain** (Hetzner or any VPS) | `docker compose -f compose.public.yaml up -d` | GitHub or passkeys + invites, HTTPS by Caddy |
+| AWS ECS Fargate + RDS | the Docker image behind an ALB | GitHub or passkeys + invites (one task for now) |
 
 On a VPS with a domain pointing at it:
 
