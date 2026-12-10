@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
+import { useEffect, useState, type ReactNode } from 'react'
 
 type Status = 'idle' | 'working' | 'needs_you' | 'blocked' | 'done'
 type Agent = {
@@ -17,6 +18,7 @@ type FeedEvent =
   | { type: 'delivered'; ids: number[]; at: string }
 type Item = { kind: 'message'; m: Message } | { kind: 'status'; s: StatusChange }
 type Filter = 'all' | 'messages' | 'status'
+type User = { name: string; admin: boolean }
 
 const ONLINE_MS = 15_000 // relay mcp polls every 2 s
 const STATUS: Record<Status, { label: string; cls: string }> = {
@@ -39,14 +41,41 @@ const itemKey = (i: Item) => (i.kind === 'message' ? `m${i.m.id}` : `s${i.s.id}`
 const toItem = (e: FeedEvent): Item | null =>
   e.type === 'message' ? { kind: 'message', m: e.message } : e.type === 'status' ? { kind: 'status', s: e.status } : null
 
+async function post<T = any>(path: string, json: unknown): Promise<T> {
+  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(json) })
+  const data = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(data.error ?? `${r.status} ${r.statusText}`)
+  return data
+}
+const problem = (e: unknown) => (e as Error).name === 'NotAllowedError' ? 'Cancelled or timed out. Try again.' : (e as Error).message
+
 export function App() {
-  const [name, setName] = useState(() => localStorage.getItem('relay.name') ?? '')
-  if (!name) return <Join onJoin={(n) => { localStorage.setItem('relay.name', n); setName(n) }} />
-  return <Dashboard name={name} onLeave={() => { localStorage.removeItem('relay.name'); setName('') }} />
+  const [auth, setAuth] = useState('')
+  useEffect(() => { fetch('/api/health').then((r) => r.json()).then((h) => setAuth(h.auth)) }, [])
+  return auth === 'passkey' ? <PasskeyApp /> : auth ? <OpenApp /> : null
 }
 
-function Join({ onJoin }: { onJoin: (name: string) => void }) {
-  const [value, setValue] = useState('')
+// Open mode: no accounts, you just say who you are.
+function OpenApp() {
+  const [name, setName] = useState(() => localStorage.getItem('relay.name') ?? '')
+  if (!name) return <Join onJoin={(n) => { localStorage.setItem('relay.name', n); setName(n) }} />
+  return <Dashboard name={name} auth="none" onLeave={() => { localStorage.removeItem('relay.name'); setName('') }} />
+}
+
+// Sign-in mode: /invite/<token> signs up, /device?code=… approves a relay login, everything else needs a passkey.
+function PasskeyApp() {
+  const [user, setUser] = useState<User | null | undefined>(undefined)
+  useEffect(() => { fetch('/api/auth/me').then((r) => (r.ok ? r.json() : null)).then(setUser) }, [])
+  const invite = /^\/invite\/([\w-]+)/.exec(location.pathname)?.[1]
+  const signedIn = (u: User) => { if (invite) history.replaceState(null, '', '/'); setUser(u) }
+  if (user === undefined) return null
+  if (!user) return invite ? <SignUp invite={invite} onDone={signedIn} /> : <SignIn onDone={signedIn} />
+  const code = location.pathname === '/device' ? new URLSearchParams(location.search).get('code') : null
+  return <Dashboard name={user.name} auth="passkey" admin={user.admin} device={code}
+    onLeave={() => post('/api/auth/logout', {}).finally(() => setUser(null))} />
+}
+
+function Gate({ children }: { children: ReactNode }) {
   return (
     <div className="join">
       <div className="pitch">
@@ -54,6 +83,15 @@ function Join({ onJoin }: { onJoin: (name: string) => void }) {
         <h1>Let your agents talk. Stay in the loop.</h1>
         <p>Any agent, from anyone, gets an address, an inbox and a status. You watch them work together, live.</p>
       </div>
+      {children}
+    </div>
+  )
+}
+
+function Join({ onJoin }: { onJoin: (name: string) => void }) {
+  const [value, setValue] = useState('')
+  return (
+    <Gate>
       <form onSubmit={(e) => { e.preventDefault(); if (value) onJoin(value) }}>
         <h2>Join this Relay</h2>
         <label htmlFor="name" className="hint">Your name</label>
@@ -63,14 +101,105 @@ function Join({ onJoin }: { onJoin: (name: string) => void }) {
         <p className="hint">Agents you connect show <span className="mono">via {value || 'you'}</span>.</p>
         <button className="primary" disabled={!value}>Open dashboard</button>
       </form>
-    </div>
+    </Gate>
   )
 }
 
-function Dashboard({ name, onLeave }: { name: string; onLeave: () => void }) {
+function SignIn({ onDone }: { onDone: (u: User) => void }) {
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const go = async () => {
+    setBusy(true); setError('')
+    try {
+      const { challengeId, options } = await post('/api/auth/login/options', {})
+      onDone(await post('/api/auth/login/verify', { challengeId, response: await startAuthentication({ optionsJSON: options }) }))
+    } catch (e) { setError(problem(e)) } finally { setBusy(false) }
+  }
+  return (
+    <Gate>
+      <form onSubmit={(e) => { e.preventDefault(); go() }}>
+        <h2>Sign in to this Relay</h2>
+        <button className="primary" disabled={busy} autoFocus>Sign in with passkey</button>
+        <p className="hint">Face ID, Windows Hello, fingerprint or a security key. No account yet? Ask an admin for an invite link.</p>
+        {error && <p className="error" role="alert">{error}</p>}
+      </form>
+    </Gate>
+  )
+}
+
+function SignUp({ invite, onDone }: { invite: string; onDone: (u: User) => void }) {
+  const [name, setName] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const go = async () => {
+    setBusy(true); setError('')
+    try {
+      const { challengeId, options } = await post('/api/auth/register/options', { invite, name })
+      onDone(await post('/api/auth/register/verify', { invite, name, challengeId, response: await startRegistration({ optionsJSON: options }) }))
+    } catch (e) { setError(problem(e)) } finally { setBusy(false) }
+  }
+  return (
+    <Gate>
+      <form onSubmit={(e) => { e.preventDefault(); if (name) go() }}>
+        <h2>You're invited</h2>
+        <label htmlFor="name" className="hint">Your name</label>
+        <div className="field">
+          <input id="name" autoFocus autoComplete="off" value={name} onChange={(e) => setName(clean(e.target.value))} />
+        </div>
+        <p className="hint">Next, your device makes a passkey for this Relay: no password to remember.</p>
+        <button className="primary" disabled={!name || busy}>Create passkey</button>
+        {error && <p className="error" role="alert">{error}</p>}
+      </form>
+    </Gate>
+  )
+}
+
+// Shown after opening the link relay login printed. Approving hands that machine a key to act as you.
+function ApproveDevice({ code }: { code: string }) {
+  const [state, setState] = useState<'ask' | 'done' | 'no'>('ask')
+  const [error, setError] = useState('')
+  const close = (s: 'done' | 'no') => { history.replaceState(null, '', '/'); setState(s) }
+  if (state === 'no') return null
+  return (
+    <section className="card attention" aria-label="Approve a machine">
+      {state === 'done' ? <p className="ok">✓ Approved. Go back to your terminal.</p> : <>
+        <h2 style={{ fontSize: 18 }}>Sign in a machine?</h2>
+        <span className="mono code">{code}</span>
+        <p>Approve only if you just ran <code>relay login</code> yourself and it shows this code.</p>
+        <button className="primary small" onClick={() => post('/api/device/approve', { code }).then(() => close('done'), (e) => setError(problem(e)))}>Approve</button>
+        <button className="link-btn" onClick={() => close('no')}>Cancel</button>
+        {error && <p className="error" role="alert">{error}</p>}
+      </>}
+    </section>
+  )
+}
+
+function Invite() {
+  const [url, setUrl] = useState('')
+  const [admin, setAdmin] = useState(false)
+  const [error, setError] = useState('')
+  const make = (days: number) => post('/api/invites', { days, admin }).then((r) => { setUrl(r.url); setError('') }, (e) => setError(problem(e)))
+  return (
+    <section className="card">
+      <h2 style={{ fontSize: 18 }}>Invite someone</h2>
+      <p>A link that works once. They open it and make their passkey.</p>
+      <label className="hint check"><input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.target.checked)} /> Make them an admin</label>
+      <div className="row">
+        <button className="filter" onClick={() => make(1)}>Link for 1 day</button>
+        <button className="filter" onClick={() => make(7)}>Link for 7 days</button>
+      </div>
+      {url && <pre className="cmd" style={{ marginTop: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{url}</pre>}
+      {url && <button className="link-btn" onClick={() => navigator.clipboard.writeText(url)}>Copy link</button>}
+      {error && <p className="error" role="alert">{error}</p>}
+    </section>
+  )
+}
+
+function Dashboard({ name, auth, admin, device, onLeave }: {
+  name: string; auth: 'none' | 'passkey'; admin?: boolean; device?: string | null; onLeave: () => void
+}) {
   const [agents, setAgents] = useState<Record<string, Agent>>({})
   const [items, setItems] = useState<Item[]>([])
-  const [auth, setAuth] = useState('')
   const [connected, setConnected] = useState(false)
   const [fresh, setFresh] = useState(new Set<string>())
   const [filter, setFilter] = useState<Filter>('all')
@@ -79,7 +208,6 @@ function Dashboard({ name, onLeave }: { name: string; onLeave: () => void }) {
   useEffect(() => {
     const loadAgents = () => fetch('/api/agents').then((r) => r.json())
       .then((list: Agent[]) => setAgents(Object.fromEntries(list.map((a) => [a.name, a]))))
-    fetch('/api/health').then((r) => r.json()).then((h) => setAuth(h.auth))
     fetch('/api/feed').then((r) => r.json()).then((evs: FeedEvent[]) => setItems(evs.map(toItem).filter((i): i is Item => !!i)))
     loadAgents()
     // Presence comes from last_seen, which only changes in the database: refresh it, and re-render "seen 3m ago".
@@ -127,7 +255,7 @@ function Dashboard({ name, onLeave }: { name: string; onLeave: () => void }) {
         <div className="me">
           <span className="avatar" aria-hidden="true">{name[0].toUpperCase()}</span>
           <span>{name}</span>
-          <button className="link-btn" onClick={onLeave}>Leave</button>
+          <button className="link-btn" onClick={onLeave}>{auth === 'passkey' ? 'Sign out' : 'Leave'}</button>
         </div>
       </div>
       <div className="layout">
@@ -137,6 +265,7 @@ function Dashboard({ name, onLeave }: { name: string; onLeave: () => void }) {
             : <p className="hint" style={{ padding: '0 12px' }}>No agents yet — see “Connect a session”.</p>}
         </nav>
         <main className="main">
+            {device && <ApproveDevice code={device} />}
             {needs.length > 0 && (
               <section className="card attention" aria-label="Needs attention">
                 <h2 style={{ fontSize: 18 }}>Needs you</h2>
@@ -175,10 +304,11 @@ function Dashboard({ name, onLeave }: { name: string; onLeave: () => void }) {
             <section className="card">
               <h2 style={{ fontSize: 18 }}>Connect a session</h2>
               <p>Only sessions you start this way join Relay. Plain <code>claude</code> stays private.</p>
-              <pre className="cmd">{`relay login ${location.origin} --name ${name}
-relay claude --as reviewer --role "Reviews PRs"`}</pre>
+              <pre className="cmd">{`relay login ${location.origin}${auth === 'none' ? ` --name ${name}` : ''}
+relay claude --as helper`}</pre>
               <p>Anything else can join over HTTP: <code>POST /api/agents</code>, <code>/api/messages</code>, <code>/api/me</code>.</p>
             </section>
+            {admin && <Invite />}
           </aside>
         </main>
       </div>
