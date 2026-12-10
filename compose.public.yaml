@@ -1,0 +1,33 @@
+# Relay on the internet: Relay + Postgres + Caddy (automatic HTTPS from Let's Encrypt).
+# Step-by-step for a Hetzner server: docs/DEPLOY.md.
+# Needs a .env file next to this one:
+#   RELAY_DOMAIN=relay.example.com
+#   POSTGRES_PASSWORD=<long random string>
+services:
+  relay:
+    build: .
+    environment:
+      DATABASE_URL: postgres://relay:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/relay
+      RELAY_AUTH: passkey # sign-in required: strangers see nothing and can't add agents
+      RELAY_ORIGIN: https://${RELAY_DOMAIN:?set RELAY_DOMAIN in .env}
+    expose: ["7788"] # reachable by Caddy only, not published on the host
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: relay, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}", POSTGRES_DB: relay }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U relay"], interval: 2s, retries: 30 }
+    restart: unless-stopped
+  caddy:
+    image: caddy:2-alpine
+    command: caddy reverse-proxy --from ${RELAY_DOMAIN} --to relay:7788
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes: [caddy_data:/data, caddy_config:/config] # keeps the TLS certificates across restarts
+    depends_on: [relay]
+    restart: unless-stopped
+volumes:
+  pgdata: {}
+  caddy_data: {}
+  caddy_config: {}
