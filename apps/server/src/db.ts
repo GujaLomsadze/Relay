@@ -35,6 +35,49 @@ const schema = [
     note text,
     at timestamptz not null default now()
   )`,
+  // v1.0: passkey sign-in (RELAY_AUTH=passkey). Secrets are stored as sha256 hashes only.
+  `create table if not exists users (
+    name text primary key,
+    admin boolean not null default false,
+    created_at timestamptz not null default now()
+  )`,
+  `create table if not exists passkeys (
+    id text primary key,
+    user_name text not null references users(name) on delete cascade,
+    public_key bytea not null,
+    counter bigint not null default 0,
+    transports text,
+    created_at timestamptz not null default now()
+  )`,
+  `create table if not exists sessions (
+    token_hash text primary key,
+    user_name text not null references users(name) on delete cascade,
+    expires_at timestamptz not null
+  )`,
+  `create table if not exists invites (
+    token_hash text primary key,
+    admin boolean not null default false,
+    created_by text,
+    expires_at timestamptz not null,
+    used_by text
+  )`,
+  `create table if not exists challenges (
+    id text primary key,
+    challenge text not null,
+    expires_at timestamptz not null
+  )`,
+  // relay login on a machine: a code the person approves in the browser, then a key for that machine
+  `create table if not exists devices (
+    code text primary key,
+    secret_hash text not null unique,
+    user_name text references users(name) on delete cascade,
+    expires_at timestamptz not null
+  )`,
+  `create table if not exists machine_keys (
+    key_hash text primary key,
+    user_name text not null references users(name) on delete cascade,
+    created_at timestamptz not null default now()
+  )`,
 ]
 
 // postgres://… → real Postgres (Hetzner, RDS). Anything else → embedded PGlite at that folder; undefined = in memory.

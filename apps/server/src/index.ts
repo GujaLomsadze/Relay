@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { createNodeWebSocket } from '@hono/node-ws'
-import { authMode, isPrivateHost } from './auth.ts'
+import { authMode, createInvite, isPrivateHost } from './auth.ts'
 import { createApp } from './app.ts'
 import { openDb } from './db.ts'
 
@@ -18,8 +18,20 @@ Bind to a private address (RELAY_HOST=127.0.0.1 / LAN / Tailscale IP), or set RE
   process.exit(1)
 }
 
+// The public URL people open, e.g. https://relay.example.com. Passkeys are bound to it.
+const origin = (process.env.RELAY_ORIGIN ?? '').replace(/\/+$/, '')
+if (mode === 'passkey' && !/^https?:\/\/[^/]+$/.test(origin)) {
+  console.error('RELAY_AUTH=passkey needs RELAY_ORIGIN, the URL people open, e.g. RELAY_ORIGIN=https://relay.example.com')
+  process.exit(1)
+}
+
 const db = await openDb(process.env.DATABASE_URL ?? './data/pg')
-const { app, feed, human } = createApp(db, mode)
+const { app, feed, human } = createApp(db, mode, origin)
+
+// Nobody has signed up yet: print a fresh one-time link for the first admin.
+if (mode === 'passkey' && !(await db.query('select 1 from users limit 1')).rows.length) {
+  console.log(`\nNo accounts yet. Create the first admin (link works once, for 1 day):\n  ${await createInvite(db, origin, { admin: true })}\n`)
+}
 const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app })
 
 // Live feed for the dashboard: every FeedEvent as one JSON text frame.

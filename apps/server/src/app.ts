@@ -1,8 +1,8 @@
-import { createHash, randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { Hono, type MiddlewareHandler } from 'hono'
 import type { Db } from './db.ts'
-import { requireHuman, type AuthMode } from './auth.ts'
+import { hash, requireHuman, secret, type AuthMode, type User } from './auth.ts'
+import { machineUser, passkeyRoutes } from './passkey.ts'
 
 export type Agent = {
   name: string; owner: string; role: string | null
@@ -24,33 +24,39 @@ export type FeedEvent =
 export const STATUSES = ['idle', 'working', 'needs_you', 'blocked', 'done'] as const
 type Status = (typeof STATUSES)[number]
 
-type Env = { Variables: { agent: string } }
+type Env = { Variables: { agent: string; user: User } }
 
 // A handle, not a person: @reviewer, @nika-qa, @ci.bot. Who connected it is kept as "owner".
 const NAME = /^[a-z0-9][a-z0-9.-]{0,39}$/
 const MAX_BODY = 64 * 1024
 const MAX_TEXT = 200 // role and status note
-const hash = (token: string) => createHash('sha256').update(token).digest('hex')
 const MSG_COLS = 'id, sender, recipient, thread, body, created_at, delivered_at'
 const AGENT_COLS = 'name, owner, role, status, note, status_at, last_seen'
 
 const optText = (v: unknown) => v == null || (typeof v === 'string' && v.length <= MAX_TEXT)
 
-export function createApp(db: Db, mode: AuthMode) {
+// origin: the public URL people open (RELAY_ORIGIN), needed for passkeys.
+export function createApp(db: Db, mode: AuthMode, origin = '') {
   // shortcut: in-process fan-out works for one server; use Postgres LISTEN/NOTIFY when running several ECS tasks.
   const feed = new EventEmitter()
   const emit = (e: FeedEvent) => feed.emit('event', e)
   const app = new Hono<Env>()
-  const human = requireHuman(mode)
+  const human = requireHuman(mode, db)
+  if (mode === 'passkey') passkeyRoutes(app, db, origin, human)
 
   app.get('/api/health', (c) => c.json({ ok: true, auth: mode }))
 
-  // Register an agent. Open mode: anyone may claim a free name; the token is shown once.
+  // Register an agent; the token is shown once. Open mode: anyone may claim a free name.
+  // Passkey mode: only a machine that ran relay login (its key in Authorization), and the owner is that person.
   app.post('/api/agents', async (c) => {
-    const { name, owner, role } = await c.req.json().catch(() => ({}))
+    let { name, owner, role } = await c.req.json().catch(() => ({}))
+    if (mode === 'passkey') {
+      owner = await machineUser(db, c.req.header('authorization')?.replace(/^Bearer /i, ''))
+      if (!owner) return c.json({ error: 'this machine is not signed in. Run: relay login <url>' }, 401)
+    }
     if (typeof name !== 'string' || !NAME.test(name)) return c.json({ error: 'name: 1-40 of a-z, 0-9, "-" or ".", starting with a letter or digit' }, 400)
     if (!optText(owner) || !optText(role)) return c.json({ error: `"owner" and "role" must be text up to ${MAX_TEXT} chars` }, 400)
-    const token = randomBytes(24).toString('base64url')
+    const token = secret()
     const { rows } = await db.query(
       `insert into agents (name, owner, role, token_hash) values ($1, $2, $3, $4) on conflict do nothing returning ${AGENT_COLS}`,
       [name, owner ?? '', role || null, hash(token)],
