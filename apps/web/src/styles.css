@@ -77,7 +77,7 @@ select.project option { background: var(--raised); font-weight: 400; }
 .tile .dot::before { display: none; }
 .tile .name { margin-top: 5px; font-weight: 600; color: var(--text); }
 .lab { display: block; margin-top: -2px; padding: 0 6px; border-radius: 6px; font-size: 14px; line-height: 1.3; text-align: center; white-space: nowrap; color: var(--soft); text-shadow: 0 0 4px var(--bg), 0 0 4px var(--bg), 0 0 8px var(--bg); }
-.lab > span { display: block; max-width: 136px; overflow: hidden; text-overflow: ellipsis; }
+.lab > span { display: block; margin-inline: auto; max-width: 136px; overflow: hidden; text-overflow: ellipsis; }
 .off .name { color: var(--faint); }
 .note, .wait, .proj { font-size: 13px; color: var(--muted); }
 .lab > .proj { font-size: 12px; color: var(--faint); }
@@ -87,6 +87,41 @@ select.project option { background: var(--raised); font-weight: 400; }
 .big .dot { width: 64px; height: 64px; border-radius: 20px; font-size: 24px; }
 .big .name { max-width: 190px; font-size: 16px; }
 .big .proj { max-width: none; font-size: 13px; color: var(--muted); }
+/* Floor plan and columns: agents show their initials, a box its name in the top left corner. */
+.boxed .node:not(.tile) .dot { display: grid; place-items: center; font: 600 12px var(--display); color: var(--soft); }
+.boxed .node:not(.tile) .dot::before { z-index: -1; inset: -1px; border: 2px solid color-mix(in srgb, var(--t) 55%, var(--bg)); box-shadow: none; }
+.boxed .node:not(.tile) { z-index: 0; }
+.boxed .working .dot::before { border-color: var(--t); background: color-mix(in srgb, var(--t) 26%, var(--bg)); }
+.boxed .working:not(.tile) .dot { color: var(--text); }
+.boxed .node.off:not(.tile) .dot { color: var(--faint); }
+.boxed .node.off:not(.tile) .dot::before { border: 1.5px dashed #6B6963; }
+.boxed :is(.needs_you, .blocked):not(.answered) .dot { color: var(--on-accent); }
+.boxed :is(.needs_you, .blocked):not(.answered) .dot::before { border-color: var(--accent); background: var(--accent); }
+.boxed :is(.needs_you, .blocked) .dot::after { inset: -7px; z-index: -1; }
+.boxed .node.sel:not(.tile) .dot { box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--text); }
+.boxed .node:hover .dot::before { transform: scale(1.08); }
+.boxed .dot > .badge { right: -7px; top: auto; bottom: -6px; width: 17px; height: 17px; }
+.boxed .dot > .badge .face { width: 11px; height: 11px; }
+.rooms .lab { margin-top: 5px; }
+.rooms .lab > span { max-width: 112px; }
+.rooms .needs_you .lab > .note, .rooms .blocked .lab > .note { max-width: 128px; }
+.boxed .hub { flex-direction: row; gap: 10px; text-align: left; transform: translate(-16px, -16px); }
+.boxed .hub .dot { width: 32px; height: 32px; border-radius: 10px; font-size: 14px; }
+.boxed .hub .face { width: 18px; height: 18px; }
+.boxed .hub .lab { margin: 0; padding: 0; text-align: left; }
+.boxed .hub .lab > span, .columns .lab > span { margin-inline: 0; }
+.boxed .hub .name { margin: 0; max-width: 120px; font: 600 16px/1.2 var(--display); }
+.columns .hub .name { max-width: 140px; }
+.columns .node:not(.hub) { flex-direction: row; align-items: center; gap: 12px; transform: translate(-16px, -50%); }
+.columns .node:not(.hub) .dot { flex: none; }
+.columns .node:not(.hub) .lab { margin: 0; padding: 0; text-align: left; }
+.columns .node.person .dot { width: 32px; height: 32px; border-radius: 10px; }
+.columns .node.person .face { width: 18px; height: 18px; }
+.columns .lab > .name { max-width: 128px; margin: 0; }
+.columns .node:not(.tile) .lab > .note { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; width: 128px; max-width: 128px; white-space: normal; line-height: 1.25; }
+.both { margin: 0 1px; color: var(--soft); font-weight: 400; font-size: 1.2em; line-height: 1; }
+select.project.layout-pick { margin: 0; font-weight: 400; font-size: 14px; color: var(--muted); }
+select.project.layout-pick:hover { color: var(--text); }
 /* Point at an agent: who it is, whose, where, and whom it talks to. */
 .peek { position: absolute; z-index: 2; width: 300px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: 0 12px 32px #0008; pointer-events: none; animation: peek 0.16s 0.25s both; }
 .peek b { font: 600 17px var(--display); overflow-wrap: anywhere; }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
-import { along, curve, layout, route, type Curve, type Place, type Point } from './layout.ts'
+import { along, boxes, curve, elbow, layout, rounded, route, walk, type Place, type Point, type Shape } from './layout.ts'
 import { isProject, isStuck, itemAt, linkEnds, linkKey, online, projectName, initials, type Item, type Node, type Snapshot } from './model.ts'
 import { STATUS } from './text.ts'
 import { Badge, Face, Facts, useWho } from './Who.tsx'
@@ -17,21 +17,30 @@ const zoomAt = (c: Camera, x: number, y: number, by: number): Camera => {
   const k = clampZoom(c.k * by), f = k / c.k
   return { k, x: x - (x - c.x) * f, y: y - (y - c.y) * f }
 }
-const fit = ({ w, h }: Place, W: number, H: number): Camera => {
+const fit = ({ w, h, boxes }: Place, W: number, H: number): Camera => {
+  if (boxes) { const k = W < 600 ? Math.max(0.62, Math.min(W / w, 1)) : Math.max(MIN_ZOOM, Math.min(W / w, H / h, 1.15)); return { k, x: (W - w * k) / 2, y: Math.max(0, (H - h * k) / 2) } }
   const free = H - 50 // the zoom buttons sit below the picture
   const k = Math.max(W < 600 ? 0.62 : MIN_ZOOM, Math.min(W / w, free / h, 1.25)) // names stay readable on a phone; drag to see the rest
   return { k, x: (W - w * k) / 2, y: Math.max(0, (free - h * k) / 2) }
 }
 
 type Scene = {
-  tone: (id: string) => string; home: (id: string) => string; own: Set<string>; warm: Set<string> | null; overview: boolean
+  tone: (id: string) => string; home: (id: string) => string; own: Set<string>; warm: Set<string> | null; overview: boolean; shape: Shape
   nodes: Node[]; snap: Snapshot; place: Place; wires: Map<string, number>; sel: string | null; hover: string | null; now: number; W: number; H: number
 }
 // The wire as seen from one end; both directions share one shape.
-const wire = (v: Scene, pos: Record<string, Point>, from: string, to: string): Curve | null => {
+type Line = { draw: (ctx: CanvasRenderingContext2D) => void; at: (t: number) => Point }
+const wire = (v: Scene, pos: Record<string, Point>, from: string, to: string): Line | null => {
   const bend = v.wires.get(linkKey(from, to))
   if (bend === undefined || !pos[from] || !pos[to]) return null
-  return from < to ? curve(pos[from], pos[to], bend) : curve(pos[from], pos[to], -bend)
+  const { boxes: box, seat } = v.place
+  if (box && seat) {
+    const [a, b] = from < to ? [from, to] : [to, from], jog = ([...a + b].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 5 - 2) * 2.5
+    const points = rounded(elbow(pos[a], pos[b], box[seat[a]], box[seat[b]], v.shape === 'columns' ? 16 : 0, jog)), at = walk(points)
+    return { draw: (ctx) => { for (const [i, p] of points.entries()) i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y) }, at: (t) => at(from < to ? t : 1 - t) }
+  }
+  const c = curve(pos[from], pos[to], from < to ? bend : -bend)
+  return { draw: (ctx) => { ctx.moveTo(c[0], c[1]); ctx.bezierCurveTo(c[2], c[3], c[4], c[5], c[6], c[7]) }, at: (t) => along(c, t) }
 }
 
 function paint(ctx: CanvasRenderingContext2D, v: Scene, pos: Record<string, Point>, cam: Camera, pulses: Pulse[], ts: number) {
@@ -40,6 +49,13 @@ function paint(ctx: CanvasRenderingContext2D, v: Scene, pos: Record<string, Poin
   ctx.clearRect(0, 0, v.W, v.H)
   ctx.setTransform(d * cam.k, 0, 0, d * cam.k, d * cam.x, d * cam.y)
   ctx.lineCap = ctx.lineJoin = 'round'
+  for (const [key, b] of Object.entries(v.place.boxes ?? {})) {
+    const inside = v.nodes.find((n) => n.id === key || v.place.seat![n.id] === key), color = inside ? v.tone(inside.person ? inside.label : inside.hub ? key : inside.id) : '#A3A199', gap = v.shape === 'columns'
+    ctx.globalAlpha = !v.warm || (inside && v.warm.has(inside.group)) ? 1 : 0.4
+    ctx.beginPath(); ctx.roundRect(b.x, b.y, b.w, b.h, gap ? 18 : 0)
+    ctx.fillStyle = color + '10'; ctx.fill()
+    ctx.globalAlpha = 1; ctx.strokeStyle = gap ? color + '3c' : '#26272C'; ctx.lineWidth = 1; ctx.stroke()
+  }
   // Agents circle their person or project, in its colour.
   for (const hub of v.nodes) {
     const r = v.place.rings[hub.id], p = pos[hub.id]
@@ -57,8 +73,9 @@ function paint(ctx: CanvasRenderingContext2D, v: Scene, pos: Record<string, Poin
     const c = wire(v, pos, l.a, l.b)
     if (!c) continue
     const lit = on(l, v.sel) || on(l, v.hover), recent = Math.min(1, Math.exp(-(v.now - l.last) / 180_000)) * 34
-    ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.bezierCurveTo(c[2], c[3], c[4], c[5], c[6], c[7])
-    ctx.strokeStyle = lit ? 'rgb(196,122,84)' : `rgb(${50 + recent},${51 + recent},${55 + recent})`
+    ctx.beginPath(); c.draw(ctx)
+    const grey = (v.place.boxes ? 37 : 50) + recent * (v.place.boxes ? 0.5 : 1) // between boxes the wires stay in the background
+    ctx.strokeStyle = lit ? 'rgb(196,122,84)' : `rgb(${grey},${grey + 1},${grey + 5})`
     ctx.lineWidth = (lit ? 1.4 : 1) + (v.overview ? Math.min(l.n * 0.25, 6) : Math.min(l.n, 12) * 0.04)
     ctx.globalAlpha = v.sel && !lit && !v.own.has(l.a) && !v.own.has(l.b) ? 0.35 : 1; ctx.stroke()
   }
@@ -72,7 +89,7 @@ function paint(ctx: CanvasRenderingContext2D, v: Scene, pos: Record<string, Poin
       const age = ts - p.at - ((i + 0.5) / S) * p.ms // since the message passed this bit of wire
       const heat = age < 0 ? Math.max(0, 1 + age / 110) ** 2 : Math.exp(-age / COOL)
       if (heat < 0.02) continue
-      const a = along(c, i / S), b = along(c, (i + 1) / S), white = Math.max(0, heat - 0.75) * 4
+      const a = c.at(i / S), b = c.at((i + 1) / S), white = Math.max(0, heat - 0.75) * 4
       ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y)
       ctx.globalAlpha = v.sel && !on(link, v.sel) && !v.own.has(from) && !v.own.has(to) ? 0.2 : 1
       ctx.strokeStyle = `rgba(226,103,43,${heat * 0.1})`; ctx.lineWidth = 9; ctx.stroke()
@@ -84,7 +101,7 @@ function paint(ctx: CanvasRenderingContext2D, v: Scene, pos: Record<string, Poin
   if (v.overview) for (const l of v.snap.links) {
     const c = wire(v, pos, l.a, l.b)
     if (!c || l.key === v.hover) continue
-    const m = along(c, 0.5), lit = on(l, v.sel) || on(l, v.hover)
+    const m = c.at(0.5), lit = on(l, v.sel) || on(l, v.hover)
     ctx.globalAlpha = v.sel && !lit && !v.own.has(l.a) && !v.own.has(l.b) ? 0.35 : 1
     ctx.font = '600 14px "Schibsted Grotesk", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
     const w = ctx.measureText(String(l.n)).width + 16
@@ -95,7 +112,7 @@ function paint(ctx: CanvasRenderingContext2D, v: Scene, pos: Record<string, Poin
   // The wire you point at says whose it is, at the same size however far you zoomed.
   const link = v.snap.links.find((l) => l.key === v.hover), c = link && wire(v, pos, link.a, link.b)
   if (link && c) {
-    const m = along(c, 0.5), name = (id: string) => v.nodes.find((n) => n.id === id)?.label, text = `${name(link.a)} and ${name(link.b)}: ${link.n} ${link.n === 1 ? 'message' : 'messages'}`
+    const m = c.at(0.5), name = (id: string) => v.nodes.find((n) => n.id === id)?.label, text = `${name(link.a)} ↔ ${name(link.b)}: ${link.n} ${link.n === 1 ? 'message' : 'messages'}`
     ctx.setTransform(d, 0, 0, d, 0, 0)
     ctx.font = '13px "Schibsted Grotesk", sans-serif'
     const w = ctx.measureText(text).width + 20, x = Math.max(w / 2 + 4, Math.min(v.W - w / 2 - 4, m.x * cam.k + cam.x)), y = m.y * cam.k + cam.y
@@ -106,9 +123,9 @@ function paint(ctx: CanvasRenderingContext2D, v: Scene, pos: Record<string, Poin
 
 // ready: history has loaded, so the wires are known. look: an agent to bring into view (picked outside the board).
 // home: where an agent's messages start and end, which is its project's tile in the overview.
-export function Switchboard({ nodes, snap, live, ready, now, home, projects, sel, look, onSelect, pulses }: {
+export function Switchboard({ nodes, snap, live, ready, now, home, shape, projects, sel, look, onSelect, pulses }: {
   nodes: Node[]; snap: Snapshot; live: boolean; ready: boolean; now: number
-  home: (id: string) => string; projects: boolean // projects: say which one each agent is in
+  home: (id: string) => string; shape: Shape; projects: boolean // projects: say which one each agent is in
   sel: string | null; look: string | null; onSelect: (sel: string | null) => void; pulses: RefObject<Pulse[]>
 }) {
   const { me, by, owner, tone, color, label, agents } = useWho(), overview = by === 'overview'
@@ -130,11 +147,12 @@ export function Switchboard({ nodes, snap, live, ready, now, home, projects, sel
   // Agents are only re-seated when one joins or leaves, or on Tidy up: never because a message was sent.
   const ids = by + nodes.map((n) => `${n.id} ${n.group}`).join('\n')
   const ratio = size.W / (size.H || 1), aspect = ratio > 1.25 ? 1.6 : ratio > 0.85 ? 1.05 : 0.65
-  const place = useMemo(() => layout(nodes, snap.links, aspect, overview ? 235 : undefined), [ids, aspect, ready, tidied])
+  // Boxes keep a fixed order, so they simply follow the size of the board.
+  const place = useMemo(() => (shape === 'circles' ? layout(nodes, snap.links, aspect, overview ? 235 : undefined) : boxes(nodes, size.W, size.H, shape)), [ids, shape, shape === 'circles' ? aspect : `${size.W}x${size.H}`, ready, tidied])
   const wireKeys = snap.links.map((l) => l.key).join('\n')
   const tiles = Object.fromEntries(nodes.filter((n) => n.person || isProject(n.id)).map((n) => [n.id, overview && !n.person ? 100 : 46]))
   const wires = useMemo(() => new Map(snap.links.filter((l) => l.a !== l.b && place.pos[l.a] && place.pos[l.b])
-    .map((l) => [l.key, route(l.a, l.b, place.pos, tiles)])), [place, wireKeys])
+    .map((l) => [l.key, place.boxes ? 0 : route(l.a, l.b, place.pos, tiles)])), [place, wireKeys])
 
   // Picking something keeps what belongs to it lit: whom it talks with, a person's agents wherever they are, a project's agents.
   const ends = linkEnds(sel), who = sel && !ends && !isProject(sel) && !nodes.some((n) => n.id === sel && !n.person) ? sel.replace(/^~/, '') : null
@@ -146,7 +164,7 @@ export function Switchboard({ nodes, snap, live, ready, now, home, projects, sel
 
   const latest = useRef<Scene>(null!)
   const dirty = useRef(true)
-  latest.current = { tone, home, own, warm, overview, nodes, snap, place, wires, sel, hover, now, W: size.W, H: size.H }
+  latest.current = { tone, home, own, warm, overview, shape, nodes, snap, place, wires, sel, hover, now, W: size.W, H: size.H }
   useEffect(() => { dirty.current = true })
 
   const glide = (to: Camera) => { if (calm.matches || !placed.current) { cam.current = to; goal.current = null } else goal.current = to; dirty.current = true }
@@ -265,7 +283,7 @@ export function Switchboard({ nodes, snap, live, ready, now, home, projects, sel
       const c = wire(latest.current, place.pos, l.a, l.b)
       if (!c) continue
       for (let i = 1; i < 40; i++) {
-        const m = along(c, i / 40), d = Math.hypot(m.x * k + x - p.x, m.y * k + y - p.y)
+        const m = c.at(i / 40), d = Math.hypot(m.x * k + x - p.x, m.y * k + y - p.y)
         if (d < best) { best = d; key = l.key }
       }
     }
@@ -281,7 +299,7 @@ export function Switchboard({ nodes, snap, live, ready, now, home, projects, sel
   const talks = card ? snap.links.filter((l) => l.a === card.id || l.b === card.id).sort((a, b) => b.last - a.last).map((l) => label(l.a === card.id ? l.b : l.a).replace(/^You$/, 'you')) : []
 
   return (
-    <div className={linkEnds(hover) ? 'stage point' : 'stage'} ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
+    <div className={['stage', shape !== 'circles' && `boxed ${shape}`, linkEnds(hover) && 'point'].filter(Boolean).join(' ')} ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
       onPointerLeave={() => setHover(null)} onClickCapture={(e) => { if (dragged.current) { e.stopPropagation(); dragged.current = false } }}>
       <canvas ref={canvas} aria-hidden="true"
         onClick={(e) => onSelect(wireAt(spot(e), (e.nativeEvent as PointerEvent).pointerType === 'touch' ? 20 : 10))} />
@@ -294,7 +312,7 @@ export function Switchboard({ nodes, snap, live, ready, now, home, projects, sel
           const tile = n.person || isProject(n.id), stuck = overview && n.runs ? n.runs.filter((id) => isStuck(snap.status[id]?.status) && !snap.answered[id]).length : 0
           return (
             <button key={n.id} type="button" ref={(el) => { if (el) els.current.set(n.id, el); else els.current.delete(n.id) }}
-              className={['node', tile ? 'tile' : off ? 'off' : st.status, n.id === '#' && 'any', overview && !n.person && 'big', answered && 'answered', sel === n.id && 'sel', !touches(n) && 'dim'].filter(Boolean).join(' ')}
+              className={['node', n.hub && 'hub', tile ? 'tile' : off ? 'off' : st.status, n.id === '#' && 'any', overview && !n.person && 'big', answered && 'answered', sel === n.id && 'sel', !touches(n) && 'dim'].filter(Boolean).join(' ')}
               style={color(n.person ? n.label : n.id)} aria-pressed={sel === n.id}
               aria-label={n.person ? `${n.label}, person` : tile ? `${n.label}, project${n.runs ? `, ${tally(n.runs)}` : ''}${stuck ? `, ${stuck} waiting for an answer` : ''}`
                 : `${n.label}, ${off ? 'offline' : STATUS[st.status].label}${st.note && !off ? `: ${st.note}` : ''}${answered ? ', answered' : ''}${waiting ? `, ${waiting} waiting` : ''}${n.agent?.owner ? `, run by ${n.agent.owner}` : ''}`}
@@ -304,9 +322,9 @@ export function Switchboard({ nodes, snap, live, ready, now, home, projects, sel
                 if (e.currentTarget.matches(':focus-visible') && (X < 40 || Y < 40 || X > size.W - 40 || Y > size.H - 60)) { setMoved(true); glide({ k, x: size.W / 2 - p.x * k, y: size.H / 2 - p.y * k }) }
               }}
               onPointerEnter={(e) => e.pointerType !== 'touch' && !fingers.current.size && setHover(n.id)} onPointerLeave={() => setHover(null)}>
-              <span className="dot">{n.person ? <Face who={n.label} /> : n.id === '#' ? '∗' : tile ? initials(projectName(n.id)) : by === 'project' && n.agent?.owner && <Badge who={n.agent.owner} />}</span>
+              <span className="dot">{n.person ? <Face who={n.label} /> : n.id === '#' ? '∗' : tile ? initials(projectName(n.id)) : <>{shape !== 'circles' && initials(n.label)}{by === 'project' && n.agent?.owner && <Badge who={n.agent.owner} />}</>}</span>
               <span className="lab"><span className="name">{n.person && n.label === me ? 'you' : n.label}</span>
-                {overview && n.runs && <span className="proj">{tally(n.runs)}</span>}{stuck > 0 && <span className="stuck">{stuck} waiting for an answer</span>}
+                {(overview || shape !== 'circles') && n.runs && <span className="proj">{tally(n.runs)}</span>}{stuck > 0 && <span className="stuck">{stuck} waiting for an answer</span>}
                 {projects && by === 'person' && n.agent?.project && <span className="proj">{n.agent.project}</span>}{waiting > 0 && <span className="wait">{waiting} waiting</span>}{word && <span className="note">{word}</span>}</span>
             </button>
           )
@@ -325,7 +343,7 @@ export function Switchboard({ nodes, snap, live, ready, now, home, projects, sel
       })()}
       <div className="zoom" role="group" aria-label="Board view" onPointerDown={(e) => e.stopPropagation()}>
         {!moved && <span className="hint">Drag to move, scroll to zoom</span>}
-        <button type="button" className="filter" onClick={() => { setTidied(tidied + 1); fitAll() }} title="Rearrange so fewer wires cross">Tidy up</button>
+        {shape === 'circles' && <button type="button" className="filter" onClick={() => { setTidied(tidied + 1); fitAll() }} title="Rearrange so fewer wires cross">Tidy up</button>}
         <button type="button" className="filter" onClick={fitAll} title="Show the whole board">Fit</button>
         <button type="button" className="filter" onClick={() => zoom(1 / 1.3)} aria-label="Zoom out">−</button>
         <button type="button" className="filter" onClick={() => zoom(1.3)} aria-label="Zoom in">+</button>

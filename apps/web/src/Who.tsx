@@ -38,6 +38,12 @@ export function useWho() {
   }
 }
 
+// Two that talk with each other.
+export function Pair({ a, b }: { a: string; b: string }) {
+  const { label } = useWho()
+  return <>{label(a)} <span className="both" role="img" aria-label="and">↔</span> {label(b)}</>
+}
+
 export function Face({ who }: { who: string }) {
   const { face } = useWho()
   return who in face ? <svg className="face" viewBox="0 0 24 24" aria-hidden="true"><path d={ICONS[face[who]]} fill="currentColor" fillRule="evenodd" /></svg> : <>{who[0]?.toUpperCase()}</>

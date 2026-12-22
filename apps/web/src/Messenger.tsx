@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { flows, home, isProject, isStuck, labelOf, linkEnds, linkKey, online, type Link, type Message, type Snapshot, type Status } from './model.ts'
 import { STATUS, problem, since, time } from './text.ts'
-import { Avatar, Badge, Facts, useWho } from './Who.tsx'
+import { Avatar, Badge, Facts, Pair, useWho } from './Who.tsx'
 
 export type Say = (to: string, body: string) => Promise<unknown>
 export type Stuck = { name: string; mine: boolean; status: Status; note: string | null; since: number }
@@ -45,7 +45,7 @@ function Inbox({ sel, open, needs, snap, live, now, read, onSelect }: Props & { 
     return (
       <button key={l.key} className={['convo', fresh && 'new', l.key === open && 'on'].filter(Boolean).join(' ')} onClick={() => onSelect(l.key)}>
         {dm ? <span className="solo"><Avatar id={other} /></span> : <span className="duo"><Avatar id={l.a} /><Avatar id={l.b} /></span>}
-        <span><span className="line"><b>{dm ? label(other) : `${label(l.a)}, ${label(l.b)}`}</b><time>{since(l.last, now)}</time></span>
+        <span><span className="line"><b>{dm ? label(other) : <Pair a={l.a} b={l.b} />}</b><time>{since(l.last, now)}</time></span>
           <span className="said cut">{label(m.sender)}: {m.body.replace(/`|\*\*/g, '')}</span></span>
         {fresh && <span className="sr">new</span>}
       </button>
@@ -61,7 +61,7 @@ function Inbox({ sel, open, needs, snap, live, now, read, onSelect }: Props & { 
     <>
       <div className="side-head">
         {sel && <button className="back" onClick={() => onSelect(null)}>← Everything</button>}
-        {between ? <div className="id"><span className="duo"><Avatar id={between[0]} /><Avatar id={between[1]} /></span><div><h2>{label(between[0])} and {label(between[1]).replace(/^You$/, 'you')}</h2><p>What they said to each other</p></div></div>
+        {between ? <div className="id"><span className="duo"><Avatar id={between[0]} /><Avatar id={between[1]} /></span><div><h2><Pair a={between[0]} b={between[1]} /></h2><p>What they said to each other</p></div></div>
           : project ? <div className="id"><Avatar id={project} /><div><h2>{label(project)}</h2><p>{facts || 'No agents here'}</p></div></div>
           : person ? <div className="id"><Avatar id={person} /><div><h2>{person}{person === me && ' (you)'}</h2><p>{inside.length ? `Runs ${inside.length} ${inside.length === 1 ? 'agent' : 'agents'}` : 'Runs no agents yet'}</p></div></div> : <h2>{by === 'overview' ? 'Right now' : 'Conversations'}</h2>}
         {(project || person) && inside.length > 0 && <div className="also">{inside.map((a) => (
@@ -78,7 +78,7 @@ function Inbox({ sel, open, needs, snap, live, now, read, onSelect }: Props & { 
               <span className="said cut">{busy.flatMap((a) => snap.status[a.name].note ?? []).join(', ') || 'quiet'}</span></span></button>
           }))}
           {section('Who talks to whom', flows(snap.links, agents).filter((l) => isProject(l.a) || isProject(l.b)).sort((a, b) => b.n - a.n).map((l) => (
-            <button key={l.key} className="convo" onClick={() => onSelect(l.key)}><span className="duo"><Avatar id={l.a} /><Avatar id={l.b} /></span><span><span className="line"><b>{label(l.a)}, {label(l.b)}</b><time>{since(l.last, now)}</time></span>
+            <button key={l.key} className="convo" onClick={() => onSelect(l.key)}><span className="duo"><Avatar id={l.a} /><Avatar id={l.b} /></span><span><span className="line"><b><Pair a={l.a} b={l.b} /></b><time>{since(l.last, now)}</time></span>
               <span className="said">{l.n} {l.n === 1 ? 'message' : 'messages'}</span></span></button>)))}
         </> : by === 'project' && !sel ? [...homes.map((h) => section(label(h), talks.filter((l) => place(l) === h).map(row))),
           section('Between projects', talks.filter((l) => !place(l) && (isAgent(l.a) || isAgent(l.b))).map(row)), section('People', talks.filter((l) => !isAgent(l.a) && !isAgent(l.b)).map(row))]
@@ -114,7 +114,7 @@ function Chat({ sel, ends, needs, snap, live, now, onSelect, say }: Props & { en
           <div className="id"><Avatar id={other} /><div><h2>{label(other)}</h2><p>{!isAgent(other) ? 'person' : agent.role || whose(other)}</p></div></div>
           {isAgent(other) && <Facts id={other} snap={snap} live={live} now={now} onSelect={onSelect} />}
         </> : <>
-          <div className="id"><span className="duo"><Avatar id={ends[0]} /><Avatar id={ends[1]} /></span><div><h2>{label(ends[0])} and {label(ends[1])}</h2></div></div>
+          <div className="id"><span className="duo"><Avatar id={ends[0]} /><Avatar id={ends[1]} /></span><div><h2><Pair a={ends[0]} b={ends[1]} /></h2></div></div>
           {ends.map((n) => <div key={n} className="party"><button onClick={() => onSelect(n)}>{label(n)}</button>{agents[n]?.role && !agents[n].human && <span>{agents[n].role}</span>}{isAgent(n) && <Facts id={n} snap={snap} live={live} now={now} onSelect={onSelect} />}</div>)}
         </>}
         {st && !stuck && st.note && st.status !== 'working' && <p className="state">{STATUS[st.status].label}: {st.note}</p>}

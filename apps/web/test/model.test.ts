@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { along, crossings, curve, layout, route } from '../src/layout.ts'
+import { along, boxes, crossings, curve, elbow, layout, rounded, route, walk } from '../src/layout.ts'
 import { buildNodes, faces, flows, initials, linkEnds, linkKey, merge, scope, snapshot, tints, type Agent, type Item } from '../src/model.ts'
 
 const now = Date.parse('2026-12-22T12:00:00Z')
@@ -118,4 +118,27 @@ test('everyone has their own icon, the same for every viewer', () => {
   assert.deepEqual(faces(agents, 'sam', 6), f)
   assert.equal(Object.keys(faces(agents, 'guja', 3)).length, 5, 'more people than icons still works')
   assert.deepEqual(['claude-1', 'builder', 'a', 'shop-db'].map(initials), ['C1', 'BU', 'A', 'SD'])
+})
+
+test('floor plan and columns: everyone inside their own box, no boxes or agents on top of each other', () => {
+  for (const sizes of [[1], [6, 6, 4, 3, 4], [12, 1], [30], [3, 3, 3, 3, 3, 3, 3, 3, 3], [25, 20, 10, 5]]) for (const [W, H] of [[1036, 740], [390, 520], [500, 800], [1900, 900]]) for (const shape of ['rooms', 'columns'] as const) {
+    const agents = table(...sizes.flatMap((k, g) => Array.from({ length: k }, (_, i) => agent(`g${g}-${i}`, `p${g}`, { project: g ? `x${g}` : null }))), agent('sam', 'sam', { human: true }))
+    const { nodes } = buildNodes(agents, 'p0', now, false, 'project'), p = boxes(nodes, W, H, shape), where = `${shape} ${sizes} at ${W}x${H}`
+    assert.equal(Object.keys(p.pos).length, nodes.length, where)
+    const list = Object.values(p.boxes!)
+    list.forEach((a, i) => { assert.ok(a.x >= -0.5 && a.y >= -0.5 && a.x + a.w <= p.w + 0.5 && a.y + a.h <= p.h + 0.5, `${where}: box off the board`)
+      list.slice(i + 1).forEach((b) => assert.ok(a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5 || a.y + a.h <= b.y + 0.5 || b.y + b.h <= a.y + 0.5, `${where}: boxes overlap`)) })
+    for (const n of nodes) { const b = p.boxes![p.seat![n.id]], c = p.pos[n.id]; assert.ok(c.x >= b.x + 30 && c.x <= b.x + b.w - 30 && c.y >= b.y + 25 && c.y <= b.y + b.h - 25, `${where}: ${n.id} outside its box`) }
+    const pts = nodes.map((n) => p.pos[n.id])
+    pts.forEach((a, i) => pts.slice(i + 1).forEach((b) => assert.ok(Math.abs(a.x - b.x) >= 90 || Math.abs(a.y - b.y) >= 55, `${where}: overlap ${JSON.stringify([a, b])}`)))
+    assert.deepEqual(boxes([...nodes].reverse(), W, H, shape).pos, p.pos, `${where}: not repeatable`)
+  }
+})
+
+test('wires between boxes start and end at their agents and run at an even pace', () => {
+  const p = { x: 50, y: 100 }, q = { x: 350, y: 300 }, at = walk(rounded(elbow(p, q, { x: 0, y: 0, w: 200, h: 400 }, { x: 200, y: 0, w: 200, h: 400 }, 0, 0)))
+  assert.deepEqual([at(0), at(1)], [p, q])
+  const steps = Array.from({ length: 50 }, (_, i) => Math.hypot(at((i + 1) / 50).x - at(i / 50).x, at((i + 1) / 50).y - at(i / 50).y))
+  assert.ok(Math.max(...steps) < 1.05 * (steps.reduce((a, b) => a + b) / 50 + 1))
+  assert.equal(at(0.5).x, 200, 'down the wall between the boxes')
 })

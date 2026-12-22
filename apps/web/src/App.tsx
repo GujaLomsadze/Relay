@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerE
 import { Feed } from './Feed.tsx'
 import { Messenger, type Stuck } from './Messenger.tsx'
 import { HOUR, buildNodes, faces, flows, home, isProject, isStuck, itemAt, itemKey, linkEnds, linkKey, merge, online, scope, snapshot, tints, toItem, type Agent, type By, type FeedEvent, type Item } from './model.ts'
+import type { Shape } from './layout.ts'
 import { Switchboard, Timeline, type Pulse } from './Switchboard.tsx'
 import { ago, problem } from './text.ts'
 import { FACES, Face, Who } from './Who.tsx'
@@ -203,6 +204,7 @@ function Invite({ onMade }: { onMade?: () => void }) {
 const REPLAY_SPEED = 110 // an hour plays in about 33 seconds
 const VIEWS = { project: 'By project', person: 'By person', overview: 'Overview', feed: 'Feed' }
 type View = keyof typeof VIEWS
+const SHAPES: Record<Shape, string> = { rooms: 'Floor plan', columns: 'Columns', circles: 'Circles' }
 
 // The drawer beside the board: drag its edge, widen it so list and chat sit side by side, or put it away. Remembered on this device.
 const SLIM = 320, WIDE = 860 // the list joins the chat from 760 up (styles.css)
@@ -238,6 +240,7 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
   const [now, setNow] = useState(Date.now())
   const [picked, setPicked] = useState(() => localStorage.getItem('relay.view') ?? '')
   const drawer = useDrawer()
+  const [shapes, setShapes] = useState(() => ({ project: localStorage.getItem('relay.layout.project'), person: localStorage.getItem('relay.layout.person') }))
   const [sel, setSel] = useState<string | null>(null) // a node id or a wire (linkKey)
   const [connecting, setConnecting] = useState(false) // the side panel shows how to connect an agent
   const [showAll, setShowAll] = useState(false)
@@ -325,6 +328,9 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
   // Without projects there is only one way to arrange things, and an overview needs at least two.
   const views = (Object.keys(VIEWS) as View[]).filter((v) => v === 'feed' || v === 'person' || projects.length > (v === 'overview' ? 1 : 0))
   const view = views.find((v) => v === picked) ?? views[0], by: By = view === 'feed' ? 'person' : view
+  // By project and by person each remember their own layout; the overview has only one.
+  const saved = by === 'overview' ? null : shapes[by], shape: Shape = by === 'overview' ? 'circles' : saved && saved in SHAPES ? saved as Shape : by === 'project' ? 'rooms' : 'circles'
+  const pickShape = (s: string) => { if (by !== 'overview') { localStorage.setItem(`relay.layout.${by}`, s); setShapes({ ...shapes, [by]: s }) } }
   const who = useMemo(() => ({ agents, me: name, by, tint: tints(agents, name), face: faces(agents, name, FACES) }), [agents, name, by])
   // People write as themselves; in open mode that's the name they typed.
   const say = (to: string, body: string) => post(`/api/say${auth === 'none' ? `?as=${encodeURIComponent(name)}` : ''}`, { to, body }).then(() => seek(null))
@@ -385,6 +391,9 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
               {people.map((p) => <button key={p.id} aria-pressed={sel === p.id} style={{ '--t': who.tint[p.label] } as CSSProperties} onClick={() => select(p.id, 'board')}><span className="badge"><Face who={p.label} /></span>{p.label === name ? 'you' : p.label}</button>)}
             </div>}
             <div className="filters">
+              {view !== 'feed' && by !== 'overview' && all.length > 0 && <select className="project layout-pick" aria-label="Layout" title="Layout" value={shape} onChange={(e) => pickShape(e.target.value)}>
+                {Object.entries(SHAPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>}
               {!rewind && items.length > 0 && <button className="link-btn" onClick={() => { setRewind(true); setAt(Date.now() - HOUR); setPlaying(true) }}>Replay last hour</button>}
               {drawer.shut && <button className="filter show-side" onClick={() => drawer.close(false)}>Conversations</button>}
             </div>
@@ -392,7 +401,7 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
           {loaded && all.length === 0 ? (
             <div className="start"><div className="card"><ConnectHelp name={name} auth={auth} /></div></div>
           ) : view !== 'feed' ? (
-            <Switchboard nodes={nodes} snap={drawn} live={at === null} ready={ready} now={at ?? now} home={homeOf} projects={!current} sel={onBoard} look={look && homeOf(look)} onSelect={(s) => select(s, 'board')} pulses={pulses} />
+            <Switchboard nodes={nodes} snap={drawn} live={at === null} ready={ready} now={at ?? now} home={homeOf} shape={shape} projects={!current} sel={onBoard} look={look && homeOf(look)} onSelect={(s) => select(s, 'board')} pulses={pulses} />
           ) : <Feed seen={snap.seen} person={people.find((p) => p.id === sel)?.label} fresh={fresh} live={at === null} now={now} projects={!current} onSelect={select} />}
           {rewind && <Timeline items={here.items} now={now} t={at} playing={playing} onSeek={seek} onClose={() => { seek(null); setRewind(false) }}
             onPlay={() => { if (at === null) setAt(Date.now() - HOUR); setPlaying(!playing) }} />}
