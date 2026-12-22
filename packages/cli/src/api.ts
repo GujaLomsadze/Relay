@@ -14,7 +14,7 @@ export async function api<T = any>(server: string, path: string, opts: { token?:
       ...(opts.token && { authorization: `Bearer ${opts.token}` }),
     },
     body: opts.json === undefined ? undefined : JSON.stringify(opts.json),
-  })
+  }).catch(() => { throw new Error(`no answer from ${server}. Is Relay running there? On this machine: relay serve`) })
   const data: any = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.error ?? `${res.status} ${res.statusText}`)
   return data

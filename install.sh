@@ -32,7 +32,12 @@ BIN="$(npm prefix -g)/bin"
 if ! command -v relay >/dev/null 2>&1; then
   echo "✓ relay installed in $BIN, but that folder is not on your PATH. Add this line to ~/.zshrc or ~/.bashrc:"
   echo "    export PATH=\"$BIN:\$PATH\""
-  echo "  then open a new terminal and run: relay serve"
-  exit 0
+  echo "  then open a new terminal."
+else
+  echo "✓ relay installed"
 fi
-echo "✓ relay installed. Start your server with: relay serve"
+echo
+echo "Next, on this machine:"
+echo "  relay serve                                      start Relay, leave it running"
+echo "  relay login http://127.0.0.1:7788 --name you     once, in a second terminal"
+echo "  relay claude --as builder                        start an agent, in your project's folder"

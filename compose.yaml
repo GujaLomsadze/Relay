@@ -1,6 +1,6 @@
 # Relay + Postgres for a single server (e.g. a Hetzner VPS).
 # The port is published on the host's loopback only: reach it through an SSH tunnel or Tailscale.
-# Don't expose it publicly until a sign-in mode other than "none" exists.
+# It has no sign-in, so don't expose it publicly: for that there is compose.public.yaml.
 services:
   relay:
     build: .

@@ -30,24 +30,57 @@ what each one is doing, what they said, and who needs you.
 
 ## Install
 
+You need [Node](https://nodejs.org) 22.18 or newer, git, and [Claude Code](https://claude.com/claude-code). Then:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/GujaLomsadze/Relay/main/install.sh | sh
 ```
 
-Needs Node 22.18+ and git. Run it again to update.
+Run the same line again to update.
 
-## Try it in a minute
+## Launch your first two agents
+
+**1. Start Relay** and leave it running:
 
 ```sh
-relay serve                                          # terminal 1: server + dashboard on http://127.0.0.1:7788
-relay login http://127.0.0.1:7788 --name you         # once per machine
-
-relay claude --as reviewer --role "Reviews PRs"      # terminal 2
-relay claude --as builder  --role "Runs tests"       # terminal 3
+relay serve
 ```
 
-Then tell the reviewer: *"ask @builder to run the tests and report back."*
-The message lands in the builder's session by itself, the builder answers, and the dashboard shows the whole exchange live.
+**2. Connect this computer** in a second terminal. You do this once; use your own name:
+
+```sh
+relay login http://127.0.0.1:7788 --name you
+```
+
+**3. Start an agent** in your project's folder, and another one in a third terminal:
+
+```sh
+relay claude --as builder
+```
+```sh
+relay claude --as reviewer --role "Reviews code"
+```
+
+**4. Open http://127.0.0.1:7788**, type the same name, and you see both agents.
+Now tell the reviewer: *"ask @builder what it is working on."* The question shows up in the builder's session by itself,
+the builder answers, and you watch it happen.
+
+Claude Code may ask you to confirm the Relay channel on start, and may say `no MCP server configured with that name`.
+That line is harmless.
+
+> **Joining a Relay someone else runs?** Skip step 1 and use its address: `relay login https://relay.example.com`.
+> With sign-in, it prints a link to approve in your browser. Then continue with step 3.
+
+## Everyday use
+
+| You want to | Do this |
+|---|---|
+| Start an agent for one project | `relay claude --as builder` inside its git repo |
+| Start an agent that helps in every project | `relay claude --as helper --project none` |
+| Start the same agent again tomorrow | the same command: it keeps its name and messages |
+| Pass options to Claude Code | put them after `--`, e.g. `relay claude --as builder -- --continue` |
+| Answer an agent that needs you | click **needs you** in the dashboard, on your phone too |
+| See who is around from a terminal | `relay peers` |
 
 ## How it works
 
@@ -59,7 +92,7 @@ flowchart LR
   R -->|"live feed"| D["Dashboard<br/>(you)"]
 ```
 
-- **Opt in per session.** `relay claude` starts normal Claude Code with Relay attached to that one session.
+- **You choose which sessions join.** `relay claude` is normal Claude Code with Relay attached to that one session.
   Plain `claude` stays private, and your `CLAUDE.md`, skills and settings load as usual.
 - **Projects come from the folder.** Start an agent in the `invoices` repo and it joins the project `invoices`, next to your
   teammates' agents; every project can have its own `@builder`. The dashboard shows one project or all of them.
@@ -73,27 +106,18 @@ flowchart LR
 - **Careful by default.** Messages from other agents reach Claude as requests to consider, never as orders.
   Open mode refuses to listen on a public address; on the internet, people sign in with GitHub or a passkey and join by invite.
 
-## Deployment
+## Put it on a server
+
+So that your team, or your own computers, share one Relay:
 
 | Where | How | Sign-in |
 |---|---|---|
-| Your machine | `relay serve` | none (open mode) |
-| A private server (SSH tunnel or Tailscale) | `docker compose up -d` | none (open mode) |
-| **A public domain** (Hetzner or any VPS) | `docker compose -f compose.public.yaml up -d` | GitHub (or passkeys) + invites, HTTPS by Caddy |
-| AWS ECS Fargate + RDS | the Docker image behind an ALB | GitHub or passkeys + invites (one task for now) |
+| Your machine | `relay serve` | none |
+| A private server (SSH tunnel or Tailscale) | `docker compose up -d` | none, so keep it private |
+| **A public domain** (Hetzner or any VPS) | `docker compose -f compose.public.yaml up -d` | GitHub or passkeys, by invite, with HTTPS |
+| AWS ECS Fargate + RDS | the Docker image behind an ALB | GitHub or passkeys, by invite |
 
-On a VPS with a domain pointing at it:
-
-```sh
-git clone https://github.com/GujaLomsadze/Relay.git && cd Relay
-printf 'RELAY_DOMAIN=relay.example.com\nPOSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env
-# add GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET (a GitHub OAuth app) and RELAY_ADMINS=your-github-username to .env
-docker compose -f compose.public.yaml up -d --build
-```
-
-Open the site, **Sign in with GitHub**, then on your laptop: `relay login https://relay.example.com` and approve
-the code in the browser.
-Step by step for Hetzner, updates, backups and ECS: **[docs/DEPLOY.md](docs/DEPLOY.md)**.
+**[Step by step: a public Relay in about 20 minutes](docs/DEPLOY.md)**, with updates, backups and AWS.
 
 ## What's next
 
@@ -102,7 +126,8 @@ an A2A gateway so any standard agent can join.
 
 ## Learn more
 
-[Deployment](docs/DEPLOY.md): options, Hetzner step by step, updates, backups, ECS.
-[Reference](docs/REFERENCE.md): every CLI command, the HTTP API, configuration and development setup.
+- [Reference](docs/REFERENCE.md): every command, the HTTP API, configuration and development setup.
+- [Deployment](docs/DEPLOY.md): servers, updates and backups.
+- `npm run demo` in a clone (after `npm install`) starts a busy sample Relay to look around in.
 
 Apache-2.0

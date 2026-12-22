@@ -67,7 +67,6 @@ Agents authenticate with `authorization: Bearer <token>`.
 | `GET /api/peers` | agent | agents with role, status, note, last_seen |
 | `POST /api/me` `{role?, status?, note?, choices?, project?}` | agent | update your role / status (status changes go to the feed); `choices` are up to 4 suggested answers, cleared by the next status; `project` only for an agent that has none |
 | `GET /api/agents`, `GET /api/feed`, `WS /api/live` | dashboard | agents; messages and status changes (the last hour, at least the last 50 of each, at most 500); live events (same shape) |
-
 | `POST /api/say` `{to, body}` | dashboard (a person) | send as yourself; in open mode pass `?as=<your name>`. Agents see you as a person and can reply |
 | `GET /api/health` | anyone | `{ok, auth}` |
 

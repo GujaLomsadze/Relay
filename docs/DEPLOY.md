@@ -78,7 +78,7 @@ relay claude --as helper
 
 ### 5. Invite people
 
-In the dashboard, **Invite someone** → *Link for 1 day* or *7 days* (tick *Make them an admin* if they should invite
+On the **Admin** page, **Invite someone** → *Link for 1 day* or *7 days* (tick *Make them an admin* if they should invite
 others too). Send them the link: they open it, click **Sign in with GitHub**, and they're in. The link works once.
 
 ### Server already runs Caddy (or nginx)

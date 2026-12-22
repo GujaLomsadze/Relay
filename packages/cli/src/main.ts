@@ -57,7 +57,7 @@ const [cmd, ...args] = positionals
 
 function server() {
   const c = load()
-  if (!c.server || !c.owner) fail('not logged in. Run: relay login <url>')
+  if (!c.server || !c.owner) fail('not logged in yet. With "relay serve" on this machine: relay login http://127.0.0.1:7788 --name you')
   return { server: c.server, owner: c.owner }
 }
 
@@ -101,7 +101,7 @@ switch (values.help ? 'help' : cmd) {
   case 'login': {
     const typed = args[0] ?? fail('usage: relay login <url>')
     const url = URL.canParse(/^https?:/i.test(typed) ? typed : `https://${typed}`) ? serverUrl(typed) : fail(`not a URL: ${typed}`)
-    const health = await api(url, '/api/health').catch((e) => fail(`cannot reach ${url}: ${e.message}`))
+    const health = await api(url, '/api/health').catch((e) => fail(e.message))
     if (health.auth !== 'none') {
       // This Relay has sign-in: the person approves this machine in the browser, the machine gets a key.
       const d = await api(url, '/api/device', { json: {} }).catch((e) => fail(e.message))
@@ -143,7 +143,7 @@ switch (values.help ? 'help' : cmd) {
     console.log(`  (Claude may say "server:relay · no MCP server configured with that name". Harmless: messages still arrive.)`)
     // Relay is attached to this one session only: nothing is added to your global Claude config.
     const child = spawn('claude', ['--mcp-config', mcpConfig, '--dangerously-load-development-channels', 'server:relay', ...passthrough], { stdio: 'inherit' })
-    child.on('error', (e) => fail(`could not start claude: ${e.message}`))
+    child.on('error', (e) => fail(/ENOENT/.test(e.message) ? 'claude is not installed (or not on your PATH). Get it at https://claude.com/claude-code' : `could not start claude: ${e.message}`))
     // Pass kills on so claude never outlives relay. Ctrl-C already reaches claude through the terminal,
     // so SIGINT is only kept from killing relay here: forwarding it would make claude see it twice.
     for (const sig of ['SIGTERM', 'SIGHUP'] as const) process.on(sig, () => child.kill(sig))
