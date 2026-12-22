@@ -81,6 +81,9 @@ const schema = [
     user_name text not null references users(name) on delete cascade,
     created_at timestamptz not null default now()
   )`,
+  // v1.1: projects, and answers to pick from while an agent is stuck
+  `alter table agents add column if not exists project text`,
+  `alter table agents add column if not exists choices jsonb`,
 ]
 
 // postgres://… → real Postgres (Hetzner, RDS). Anything else → embedded PGlite at that folder; undefined = in memory.

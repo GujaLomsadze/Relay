@@ -9,6 +9,8 @@ import { passkeyRoutes } from './passkey.ts'
 
 export type Agent = {
   name: string; owner: string; role: string | null; human: boolean
+  project: string | null // null = not tied to one. In a project the handle ends in it: builder.invoices
+  choices: string[] | null // answers a stuck agent offers
   status: Status; note: string | null; status_at: string | null; last_seen: string | null
 }
 export type Message = {
@@ -31,12 +33,15 @@ type Env = { Variables: { agent: string; user: User } }
 
 // A handle, not a person: @reviewer, @nika-qa, @ci.bot. Who connected it is kept as "owner".
 const NAME = /^[a-z0-9][a-z0-9.-]{0,39}$/
+const PROJECT = /^[a-z0-9][a-z0-9-]{0,31}$/
 const MAX_BODY = 64 * 1024
 const MAX_TEXT = 200 // role and status note
 const MSG_COLS = 'id, sender, recipient, thread, body, created_at, delivered_at'
-const AGENT_COLS = 'name, owner, role, human, status, note, status_at, last_seen'
+const AGENT_COLS = 'name, owner, project, role, human, choices, status, note, status_at, last_seen'
 
 const optText = (v: unknown) => v == null || (typeof v === 'string' && v.length <= MAX_TEXT)
+const optProject = (v: unknown) => v == null || (typeof v === 'string' && PROJECT.test(v))
+const optChoices = (v: unknown) => v == null || (Array.isArray(v) && v.length <= 4 && v.every((x) => typeof x === 'string' && x.trim() && x.length <= 60))
 
 // origin: the public URL people open (RELAY_ORIGIN), needed for sign-in. github: only for RELAY_AUTH=github.
 export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubConfig) {
@@ -54,18 +59,21 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
 
   // Register an agent; the token is shown once. Open mode: anyone may claim a free name.
   // With sign-in: only a machine that ran relay login (its key in Authorization), and the owner is that person.
+  // In a project the handle is name.project, so every project can have its own builder.
   app.post('/api/agents', async (c) => {
-    let { name, owner, role } = await c.req.json().catch(() => ({}))
+    let { name, owner, role, project } = await c.req.json().catch(() => ({}))
     if (mode !== 'none') {
       owner = await machineUser(db, c.req.header('authorization')?.replace(/^Bearer /i, ''))
       if (!owner) return c.json({ error: 'this machine is not signed in. Run: relay login <url>' }, 401)
     }
     if (typeof name !== 'string' || !NAME.test(name)) return c.json({ error: 'name: 1-40 of a-z, 0-9, "-" or ".", starting with a letter or digit' }, 400)
     if (!optText(owner) || !optText(role)) return c.json({ error: `"owner" and "role" must be text up to ${MAX_TEXT} chars` }, 400)
+    if (!optProject(project)) return c.json({ error: 'project: 1-32 of a-z, 0-9 or "-"' }, 400)
+    if (project) name = `${name}.${project}`
     const token = secret()
     const { rows } = await db.query(
-      `insert into agents (name, owner, role, token_hash) values ($1, $2, $3, $4) on conflict do nothing returning ${AGENT_COLS}`,
-      [name, owner ?? '', role || null, hash(token)],
+      `insert into agents (name, owner, role, token_hash, project) values ($1, $2, $3, $4, $5) on conflict do nothing returning ${AGENT_COLS}`,
+      [name, owner ?? '', role || null, hash(token), project || null],
     )
     if (!rows.length) return c.json({ error: `@${name} is taken` }, 409)
     emit({ type: 'agent', agent: rows[0] })
@@ -113,15 +121,18 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
     return c.json(rows)
   })
 
-  // Update my role and/or status. A status change is also logged to the feed.
+  // Update my role and/or status, or join a project (once: agents from before projects have none). A status change is also logged to the feed.
   app.post('/api/me', async (c) => {
-    const { role, status, note } = await c.req.json().catch(() => ({}))
+    const { role, status, note, choices, project } = await c.req.json().catch(() => ({}))
     if (status !== undefined && !STATUSES.includes(status)) return c.json({ error: `status must be one of ${STATUSES.join(', ')}` }, 400)
     if (!optText(role) || !optText(note)) return c.json({ error: `"role" and "note" must be text up to ${MAX_TEXT} chars` }, 400)
+    if (!optChoices(choices)) return c.json({ error: '"choices" must be up to 4 short texts (60 chars)' }, 400)
+    if (!optProject(project)) return c.json({ error: 'project: 1-32 of a-z, 0-9 or "-"' }, 400)
     const me = c.get('agent')
+    if (project) await db.query('update agents set project = coalesce(project, $2) where name = $1', [me, project])
     if (role !== undefined) await db.query('update agents set role = $2 where name = $1', [me, role || null])
     if (status !== undefined) {
-      await db.query('update agents set status = $2, note = $3, status_at = now() where name = $1', [me, status, note || null])
+      await db.query('update agents set status = $2, note = $3, choices = $4, status_at = now() where name = $1', [me, status, note || null, choices?.length ? JSON.stringify(choices) : null])
       const { rows } = await db.query('insert into statuses (agent, status, note) values ($1, $2, $3) returning id, agent, status, note, at', [me, status, note || null])
       emit({ type: 'status', status: rows[0] })
     }
@@ -136,9 +147,14 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
     if (typeof to !== 'string' || typeof body !== 'string' || !body) return c.json({ error: 'need "to" and "body"' }, 400)
     if (body.length > MAX_BODY) return c.json({ error: 'body too large' }, 413)
     if (thread != null && typeof thread !== 'string') return c.json({ error: '"thread" must be a string' }, 400)
-    const recipient = to.replace(/^@/, '')
-    const known = await db.query('select 1 from agents where name = $1 and revoked_at is null', [recipient])
-    if (!known.rows.length) return c.json({ error: `no agent @${recipient}` }, 404)
+    // A whole handle always wins, so replies go back to whoever wrote. Then @builder means the one in the sender's project,
+    // then the only one there is.
+    const short = to.replace(/^@/, '')
+    const { rows: found } = await db.query(
+      `select name, project = (select project from agents where name = $2) as mine from agents
+       where revoked_at is null and (name = $1 or name = $1 || '.' || project) order by name`, [short, sender])
+    const recipient = (found.find((a) => a.name === short) ?? found.find((a) => a.mine) ?? (found.length === 1 ? found[0] : undefined))?.name
+    if (!recipient) return c.json({ error: found.length ? `more than one @${short}: use ${found.map((a) => `@${a.name}`).join(' or ')}` : `no agent @${short}` }, 404)
     const { rows } = await db.query(
       `insert into messages (sender, recipient, thread, body) values ($1, $2, $3, $4) returning ${MSG_COLS}`,
       [sender, recipient, thread ?? null, body],

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
 import { along, curve, layout, route, type Curve, type Place, type Point } from './layout.ts'
 import { isStuck, itemAt, linkEnds, linkKey, online, type Item, type Node, type Snapshot, type Status } from './model.ts'
 
@@ -29,6 +29,7 @@ const fit = ({ w, h }: Place, W: number, H: number): Camera => {
 }
 
 type Scene = {
+  tint: Record<string, string>
   nodes: Node[]; snap: Snapshot; place: Place; wires: Map<string, number>; sel: string | null; hover: string | null; now: number; W: number; H: number
 }
 // The wire as seen from one end; both directions share one shape.
@@ -44,11 +45,19 @@ function paint(ctx: CanvasRenderingContext2D, v: Scene, pos: Record<string, Poin
   ctx.clearRect(0, 0, v.W, v.H)
   ctx.setTransform(d * cam.k, 0, 0, d * cam.k, d * cam.x, d * cam.y)
   ctx.lineCap = ctx.lineJoin = 'round'
-  // A barely visible thread from each person to the agents they run.
-  ctx.strokeStyle = '#1d1e22'; ctx.lineWidth = 1
-  for (const hub of v.nodes) if (hub.person) for (const n of v.nodes) if (n.group === hub.group && n !== hub) {
-    ctx.beginPath(); ctx.moveTo(pos[hub.id].x, pos[hub.id].y); ctx.lineTo(pos[n.id].x, pos[n.id].y); ctx.stroke()
+  // Everyone's agents circle them, in their colour.
+  const picked = linkEnds(v.sel) ?? (v.sel ? [v.sel] : null), warm = picked && new Set(v.nodes.filter((n) => picked.includes(n.id)).map((n) => n.group))
+  for (const hub of v.nodes) {
+    const r = v.place.rings[hub.id], p = pos[hub.id]
+    if (!r) continue
+    const glow = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r), color = v.tint[hub.group] ?? '#A3A199'
+    glow.addColorStop(0, color + '12'); glow.addColorStop(1, color + '00')
+    ctx.globalAlpha = !warm || warm.has(hub.group) ? 1 : 0.3
+    ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, 2 * Math.PI)
+    ctx.fillStyle = glow; ctx.fill()
+    ctx.strokeStyle = color + '50'; ctx.lineWidth = 1; ctx.stroke()
   }
+  const person = v.nodes.find((n) => n.person && n.id === v.sel)?.group, theirs = new Set(v.nodes.filter((n) => person !== undefined && n.group === person).map((n) => n.id))
   // Wires are hairlines, a touch lighter for some minutes after a message. Selecting or pointing at something warms its own.
   const on = (l: Snapshot['links'][number], f: string | null) => !!f && (l.key === f || l.a === f || l.b === f)
   for (const l of v.snap.links) {
@@ -58,28 +67,30 @@ function paint(ctx: CanvasRenderingContext2D, v: Scene, pos: Record<string, Poin
     ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.bezierCurveTo(c[2], c[3], c[4], c[5], c[6], c[7])
     ctx.strokeStyle = lit ? 'rgb(196,122,84)' : `rgb(${50 + recent},${51 + recent},${55 + recent})`
     ctx.lineWidth = (lit ? 1.4 : 1) + Math.min(l.n, 12) * 0.04
-    ctx.globalAlpha = v.sel && !lit ? 0.35 : 1; ctx.stroke()
+    ctx.globalAlpha = v.sel && !lit && !theirs.has(l.a) && !theirs.has(l.b) ? 0.35 : 1; ctx.stroke()
   }
   ctx.globalAlpha = 1
   // A message warms the wire as it passes, and the wire cools behind it like a lamp filament.
   ctx.lineCap = 'butt'
   for (const p of pulses) {
-    const c = wire(v, pos, p.from, p.to)
-    if (!c) continue
+    const c = wire(v, pos, p.from, p.to), link = v.snap.links.find((l) => l.key === linkKey(p.from, p.to))
+    if (!c || !link) continue
     for (let i = 0, S = 64; i < S; i++) {
       const age = ts - p.at - ((i + 0.5) / S) * p.ms // since the message passed this bit of wire
       const heat = age < 0 ? Math.max(0, 1 + age / 110) ** 2 : Math.exp(-age / COOL)
       if (heat < 0.02) continue
       const a = along(c, i / S), b = along(c, (i + 1) / S), white = Math.max(0, heat - 0.75) * 4
       ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y)
+      ctx.globalAlpha = v.sel && !on(link, v.sel) && !warm?.has(v.nodes.find((n) => n.id === p.from)?.group ?? '') ? 0.2 : 1
       ctx.strokeStyle = `rgba(226,103,43,${heat * 0.1})`; ctx.lineWidth = 9; ctx.stroke()
       ctx.strokeStyle = `rgba(255,${176 + white * 70},${128 + white * 110},${heat})`; ctx.lineWidth = 1 + heat * 0.8; ctx.stroke()
     }
   }
+  ctx.globalAlpha = 1
   // The wire you point at says whose it is, at the same size however far you zoomed.
   const link = v.snap.links.find((l) => l.key === (v.hover ?? v.sel)), c = link && wire(v, pos, link.a, link.b)
   if (link && c) {
-    const m = along(c, 0.5), text = `${link.a} and ${link.b}: ${link.n} ${link.n === 1 ? 'message' : 'messages'}`
+    const m = along(c, 0.5), name = (id: string) => v.nodes.find((n) => n.id === id)?.label, text = `${name(link.a)} and ${name(link.b)}: ${link.n} ${link.n === 1 ? 'message' : 'messages'}`
     ctx.setTransform(d, 0, 0, d, 0, 0)
     ctx.font = '13px "Schibsted Grotesk", sans-serif'
     const w = ctx.measureText(text).width + 20, x = Math.max(w / 2 + 4, Math.min(v.W - w / 2 - 4, m.x * cam.k + cam.x)), y = m.y * cam.k + cam.y
@@ -89,8 +100,9 @@ function paint(ctx: CanvasRenderingContext2D, v: Scene, pos: Record<string, Poin
 }
 
 // ready: history has loaded, so the wires are known. look: an agent to bring into view (picked outside the board).
-export function Switchboard({ nodes, snap, live, ready, now, me, sel, look, onSelect, pulses }: {
+export function Switchboard({ nodes, snap, live, ready, now, me, tint, projects, sel, look, onSelect, pulses }: {
   nodes: Node[]; snap: Snapshot; live: boolean; ready: boolean; now: number; me: string
+  tint: Record<string, string>; projects: boolean // projects: say which one each agent is in
   sel: string | null; look: string | null; onSelect: (sel: string | null) => void; pulses: RefObject<Pulse[]>
 }) {
   const stage = useRef<HTMLDivElement>(null), world = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null)
@@ -114,11 +126,11 @@ export function Switchboard({ nodes, snap, live, ready, now, me, sel, look, onSe
   const place = useMemo(() => layout(nodes, snap.links, aspect), [ids, aspect, ready, tidied])
   const wireKeys = snap.links.map((l) => l.key).join('\n')
   const wires = useMemo(() => new Map(snap.links.filter((l) => l.a !== l.b && place.pos[l.a] && place.pos[l.b])
-    .map((l) => [l.key, route(l.a, l.b, place.pos)])), [place, wireKeys])
+    .map((l) => [l.key, route(l.a, l.b, place.pos, place.rings)])), [place, wireKeys])
 
   const latest = useRef<Scene>(null!)
   const dirty = useRef(true)
-  latest.current = { nodes, snap, place, wires, sel, hover, now, W: size.W, H: size.H }
+  latest.current = { tint, nodes, snap, place, wires, sel, hover, now, W: size.W, H: size.H }
   useEffect(() => { dirty.current = true })
 
   const glide = (to: Camera) => { if (calm.matches || !placed.current) { cam.current = to; goal.current = null } else goal.current = to; dirty.current = true }
@@ -144,7 +156,7 @@ export function Switchboard({ nodes, snap, live, ready, now, me, sel, look, onSe
   useEffect(() => {
     let raf: number
     const flash = (id: string) => els.current.get(id)?.firstElementChild
-      ?.animate([{ backgroundColor: 'rgba(255,190,150,0.2)' }, { backgroundColor: 'rgba(255,190,150,0)' }], { duration: 1400, easing: 'ease-out' })
+      ?.animate([{ boxShadow: '0 0 0 5px rgba(255,190,150,0.22)' }, { boxShadow: '0 0 0 5px rgba(255,190,150,0)' }], { duration: 1400, easing: 'ease-out' })
     const frame = (ts: number) => {
       raf = requestAnimationFrame(frame)
       const v = latest.current
@@ -245,7 +257,8 @@ export function Switchboard({ nodes, snap, live, ready, now, me, sel, look, onSe
   }
   const ends = linkEnds(sel)
   const theirs = new Set(nodes.filter((n) => n.person && n.id === sel).map((n) => n.group)) // a person's own agents stay lit with them
-  const touches = (id: string, group: string) => !sel || sel === id || theirs.has(group) || (ends ? ends.includes(id) : snap.links.some((l) => l.key === linkKey(id, sel)))
+  const run = nodes.find((n) => n.id === sel && !n.person)?.group // an agent's chat is with you, and its person belongs to it
+  const touches = (id: string, group: string) => !sel || sel === id || (run !== undefined && nodes.some((n) => n.id === id && n.person && (n.label === me || n.group === run))) || theirs.has(group) || (ends ? ends.includes(id) : snap.links.some((l) => l.key === linkKey(id, sel)))
 
   return (
     <div className={linkEnds(hover) ? 'stage point' : 'stage'} ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
@@ -261,6 +274,7 @@ export function Switchboard({ nodes, snap, live, ready, now, me, sel, look, onSe
           return (
             <button key={n.id} type="button" ref={(el) => { if (el) els.current.set(n.id, el); else els.current.delete(n.id) }}
               className={['node', n.person ? 'person' : off ? 'off' : st.status, answered && 'answered', sel === n.id && 'sel', !touches(n.id, n.group) && 'dim'].filter(Boolean).join(' ')}
+              style={{ '--t': tint[n.group] ?? '#A3A199' } as CSSProperties}
               aria-pressed={sel === n.id} title={word || undefined}
               aria-label={n.person ? `${n.label}, person` : `${n.label}, ${off ? 'offline' : STATUS[st.status].label}${st.note && !off ? `: ${st.note}` : ''}${answered ? ', answered' : ''}${waiting ? `, ${waiting} waiting` : ''}`}
               onClick={() => onSelect(sel === n.id ? null : n.id)}
@@ -269,8 +283,8 @@ export function Switchboard({ nodes, snap, live, ready, now, me, sel, look, onSe
                 if (e.currentTarget.matches(':focus-visible') && (X < 40 || Y < 40 || X > size.W - 40 || Y > size.H - 60)) { setMoved(true); glide({ k, x: size.W / 2 - p.x * k, y: size.H / 2 - p.y * k }) }
               }}
               onPointerEnter={(e) => e.pointerType !== 'touch' && !fingers.current.size && setHover(n.id)} onPointerLeave={() => setHover(null)}>
-              <span className="dot" />
-              <span className="lab"><span className="name">{n.person && n.label === me ? 'you' : n.label}</span>{waiting > 0 && <span className="wait">{waiting} waiting</span>}{word && <span className="note">{word}</span>}</span>
+              <span className="dot">{n.person && n.label[0].toUpperCase()}</span>
+              <span className="lab"><span className="name">{n.person && n.label === me ? 'you' : n.label}</span>{projects && n.agent?.project && <span className="proj">{n.agent.project}</span>}{waiting > 0 && <span className="wait">{waiting} waiting</span>}{word && <span className="note">{word}</span>}</span>
             </button>
           )
         })}

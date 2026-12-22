@@ -2,6 +2,7 @@
 export type Status = 'idle' | 'working' | 'needs_you' | 'blocked' | 'done'
 export type Agent = {
   name: string; owner: string; role: string | null; human?: boolean // human: a person writing from the dashboard
+  project?: string | null; choices?: string[] | null // choices: answers a stuck agent offers
   status: Status; note: string | null; status_at: string | null; last_seen: string | null
 }
 export type Message = {
@@ -38,6 +39,26 @@ export const linkEnds = (sel: string | null) => (sel && !sel.startsWith('~') && 
 
 export type Node = { id: string; label: string; group: string; person: boolean; agent?: Agent }
 
+// In a project the handle ends in it (builder.invoices); the dashboard shows just "builder".
+export const labelOf = (a: Agent) => (a.project && a.name.endsWith(`.${a.project}`) ? a.name.slice(0, -a.project.length - 1) : a.name)
+
+// One project: its agents, whoever they talk with, and what was said there. null = everything.
+export function scope(agents: Record<string, Agent>, items: Item[], project: string | null) {
+  if (!project) return { agents, items }
+  const inside = (name: string) => agents[name]?.project === project
+  const seen = items.filter((i) => i.kind === 'message' ? inside(i.m.sender) || inside(i.m.recipient) : inside(i.s.agent))
+  const talking = new Set(seen.flatMap((i) => (i.kind === 'message' ? [i.m.sender, i.m.recipient] : [])))
+  return { items: seen, agents: Object.fromEntries(Object.entries(agents).filter(([name]) => inside(name) || talking.has(name))) }
+}
+
+// Everyone gets a colour of their own; you are always the first. Orange stays free: it means "needs you".
+const TINTS = ['#8DB4D6', '#C4A1CF', '#9DC3A0', '#D3C07E', '#D79AA8', '#7FC4C1']
+export function tints(agents: Record<string, Agent>, me: string): Record<string, string> {
+  const people = new Set(Object.values(agents).map((a) => (a.human ? a.name : a.owner)).sort())
+  people.delete(me)
+  return Object.fromEntries([me, ...people].map((p, i) => [p, TINTS[i % TINTS.length]]))
+}
+
 // Agents grouped around the person who runs them. Agents nobody has seen for a day stay out unless they are stuck or asked for.
 export function buildNodes(agents: Record<string, Agent>, me: string, now: number, showAll: boolean) {
   const list = Object.values(agents)
@@ -45,7 +66,7 @@ export function buildNodes(agents: Record<string, Agent>, me: string, now: numbe
   const bots = list.filter((a) => !a.human)
   const shown = bots.filter((a) => showAll || !stale(a))
   const people = new Set([me, ...shown.map((a) => a.owner), ...list.filter((a) => a.human).map((a) => a.name)])
-  const nodes: Node[] = shown.map((a) => ({ id: a.name, label: a.name, group: a.owner, person: false, agent: a }))
+  const nodes: Node[] = shown.map((a) => ({ id: a.name, label: labelOf(a), group: a.owner, person: false, agent: a }))
   for (const p of people) {
     if (!p) continue // registered without an owner
     const handle = /^[a-z0-9.-]+$/.test(p) && (!agents[p] || agents[p].human)

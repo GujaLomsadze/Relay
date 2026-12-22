@@ -1,27 +1,21 @@
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
-import { HOUR, buildNodes, isStuck, itemAt, itemKey, linkEnds, linkKey, merge, online, snapshot, toItem, type Agent, type FeedEvent, type Item, type Message, type Snapshot, type StatusChange } from './model.ts'
-import { STATUS, Switchboard, Timeline, type Pulse } from './Switchboard.tsx'
+import { Feed } from './Feed.tsx'
+import { Messenger, Who, type Stuck } from './Messenger.tsx'
+import { HOUR, buildNodes, isStuck, itemAt, itemKey, linkEnds, linkKey, merge, online, scope, snapshot, tints, toItem, type Agent, type FeedEvent, type Item } from './model.ts'
+import { Switchboard, Timeline, type Pulse } from './Switchboard.tsx'
+import { ago, problem } from './text.ts'
 
-type Filter = 'all' | 'messages' | 'status'
 type User = { name: string; admin: boolean }
 
 const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 32)
-const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour12: false })
-const ago = (iso: string | null, now: number) => {
-  if (!iso) return 'never seen'
-  const m = Math.round((now - Date.parse(iso)) / 60000)
-  return m < 1 ? 'seen just now' : m < 60 ? `seen ${m}m ago` : m < 1440 ? `seen ${Math.round(m / 60)}h ago` : `seen ${Math.round(m / 1440)}d ago`
-}
-
 async function post<T = any>(path: string, json: unknown): Promise<T> {
   const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(json) })
   const data = await r.json().catch(() => ({}))
   if (!r.ok) throw new Error(data.error ?? `${r.status} ${r.statusText}`)
   return data
 }
-const problem = (e: unknown) => (e as Error).name === 'NotAllowedError' ? 'Cancelled or timed out. Try again.' : (e as Error).message
 
 export function App() {
   const [auth, setAuth] = useState('')
@@ -198,12 +192,13 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
 }) {
   const [agents, setAgents] = useState<Record<string, Agent>>({})
   const [items, setItems] = useState<Item[]>([])
+  const [project, setProject] = useState(() => localStorage.getItem('relay.project')) // null = all of them
+  const [read, setRead] = useState<Record<string, number>>({}) // the last message seen per conversation; '' = when the page opened
   const [loaded, setLoaded] = useState(false)
   const [ready, setReady] = useState(false) // history is in
   const [look, setLook] = useState<string | null>(null) // an agent the board should bring into view
   const [connected, setConnected] = useState(false)
   const [fresh, setFresh] = useState(new Set<string>())
-  const [filter, setFilter] = useState<Filter>('all')
   const [now, setNow] = useState(Date.now())
   const [view, setView] = useState<'board' | 'feed'>(() => (localStorage.getItem('relay.view') === 'feed' ? 'feed' : 'board'))
   const [sel, setSel] = useState<string | null>(null) // a node id or a wire (linkKey)
@@ -222,7 +217,8 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
       .then((list: Agent[]) => { setAgents(Object.fromEntries(list.map((a) => [a.name, a]))); setLoaded(true) })
     // Runs on every (re)connect, so nothing sent while the connection was down goes missing.
     const loadFeed = () => fetch('/api/feed').then((r) => r.json())
-      .then((evs: FeedEvent[]) => { setItems((list) => merge(list, evs.map(toItem).filter((i): i is Item => !!i))); setReady(true) })
+      .then((evs: FeedEvent[]) => { setItems((list) => merge(list, evs.map(toItem).filter((i): i is Item => !!i))); setReady(true)
+        setRead((r) => ('' in r ? r : { '': Math.max(0, ...evs.map((e) => (e.type === 'message' ? e.message.id : 0))) })) })
     loadAgents()
     // Presence comes from last_seen, which only changes in the database: refresh it, and re-render "seen 3m ago".
     // shortcut: polls every 5 s; push presence over the WebSocket if the agent list ever gets large.
@@ -269,6 +265,8 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
 
   // Picked on the board, the camera stays put; picked anywhere else, it goes there.
   const select = (s: string | null, from?: 'board') => {
+    const partner = linkEnds(s)?.includes(name) && linkEnds(s)!.find((n) => n !== name)
+    if (partner && agents[partner] && !agents[partner].human) s = partner // your wire to an agent is your chat with it
     setSel(s); setConnecting(false); setLook(from || linkEnds(s) ? null : s)
     // On small screens the panel is below the board: bring it into view.
     if (s && innerWidth <= 900) requestAnimationFrame(() => side.current?.scrollIntoView({ block: 'start' }))
@@ -279,22 +277,41 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
     return () => removeEventListener('keydown', esc)
   }, [])
 
-  const all = Object.values(agents).filter((a) => !a.human).sort((a, b) => a.name.localeCompare(b.name))
+  const everyone = Object.values(agents).filter((a) => !a.human)
+  const projects = [...new Set(everyone.flatMap((a) => a.project ?? []))].sort()
+  const current = project && projects.includes(project) ? project : null // a project that is gone shows everything
+  const pickProject = (p: string) => { localStorage.setItem('relay.project', p); setProject(p); setSel(null); setLook(null) }
+  // From here on, only the picked project.
+  const here = useMemo(() => scope(agents, items, current), [agents, items, current])
+  const all = Object.values(here.agents).filter((a) => !a.human)
+  const who = useMemo(() => ({ agents, me: name, tint: tints(agents, name) }), [agents, name])
   // People write as themselves; in open mode that's the name they typed.
   const say = (to: string, body: string) => post(`/api/say${auth === 'none' ? `?as=${encodeURIComponent(name)}` : ''}`, { to, body }).then(() => seek(null))
-  const snap = useMemo(() => snapshot(agents, items, at), [agents, items, at])
-  const { nodes, hidden } = buildNodes(agents, name, now, showAll)
-  // Stuck agents nobody has answered yet: questions first, then the longest wait.
-  const needs = all.map((a) => ({ name: a.name, ...snap.status[a.name] }))
+  const snap = useMemo(() => snapshot(here.agents, here.items, at), [here, at])
+  const { nodes, hidden } = buildNodes(here.agents, name, now, showAll)
+  const people = nodes.filter((n) => n.person).sort((a, b) => Number(b.label === name) - Number(a.label === name))
+  // Stuck agents nobody has answered yet: questions first, then the longest wait. Yours (or nobody's) wait for you.
+  const needs: Stuck[] = all.map((a) => ({ name: a.name, mine: !a.owner || a.owner === name, ...snap.status[a.name] }))
     .filter((a) => isStuck(a.status) && !snap.answered[a.name])
     .sort((a, b) => b.status.localeCompare(a.status) || a.since - b.since)
-  const shown = snap.seen.filter((i) => filter === 'all' || (filter === 'messages' ? i.kind === 'message' : i.kind === 'status')).slice(-300)
+  const mine = needs.filter((n) => n.mine), next = mine[(mine.findIndex((n) => n.name === sel) + 1) % mine.length]
   const show = (v: typeof view) => { localStorage.setItem('relay.view', v); setView(v) }
 
+  // The open conversation counts as read, also while it goes on.
+  const open = linkEnds(sel) ? sel! : sel && agents[sel] && !agents[sel].human ? linkKey(name, sel) : null
+  const lastOpen = open ? here.items.findLast((i) => i.kind === 'message' && linkKey(i.m.sender, i.m.recipient) === open) : undefined
+  const lastId = lastOpen?.kind === 'message' ? lastOpen.m.id : 0
+  useEffect(() => { if (open && lastId) setRead((r) => ({ ...r, [open]: lastId })) }, [open, lastId])
+
   return (
+    <Who value={who}>
     <div className="shell">
       <div className="top">
         <Logo /><span className="brand">relay</span>
+        {projects.length > 0 && <select className="project" aria-label="Project" value={current ?? ''} onChange={(e) => pickProject(e.target.value)}>
+          <option value="">All projects</option>
+          {projects.map((p) => <option key={p}>{p}</option>)}
+        </select>}
         <div className="seg" role="group" aria-label="View">
           <button aria-pressed={view === 'board'} onClick={() => show('board')}>Switchboard</button>
           <button aria-pressed={view === 'feed'} onClick={() => show('feed')}>Feed</button>
@@ -302,8 +319,8 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
         <button className="link-btn" aria-pressed={connecting} onClick={() => { setConnecting(!connecting); if (!connecting && innerWidth <= 900) requestAnimationFrame(() => side.current?.scrollIntoView()) }}>Connect an agent</button>
         {auth === 'none' && <span className="open-mode" role="status">Open mode: anyone on this network can join</span>}
         <div className="me">
-          {needs.length > 0 && <button className="primary small" onClick={() => select(needs[0].name)}>
-            {needs.length} {needs.length === 1 ? 'needs' : 'need'} you
+          {mine.length > 0 && <button className="primary small" onClick={() => select(next.name)}>
+            {mine.length} {mine.length === 1 ? 'needs' : 'need'} you
           </button>}
           <span className="who">{name}</span>
           {admin && <a className="link-btn" href="/admin">Admin</a>}
@@ -319,29 +336,20 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
               : <span className={connected ? 'live' : 'live off'}>{connected ? '● live' : '○ reconnecting'}</span>}
             <span className="hint">{all.filter((a) => online(a, now)).length} of {all.length} online</span>
             {(hidden > 0 || showAll) && view === 'board' && <button className="link-btn" title="Agents nobody has seen for a day" onClick={() => setShowAll(!showAll)}>{showAll ? 'Hide inactive' : `Show ${hidden} inactive`}</button>}
+            {people.length > 1 && <div className="people" role="group" aria-label="Whose agents">
+              <button aria-pressed={!people.some((p) => p.id === sel)} onClick={() => select(null)}>Everyone</button>
+              {people.map((p) => <button key={p.id} aria-pressed={sel === p.id} style={{ '--t': who.tint[p.label] } as CSSProperties} onClick={() => select(p.id, 'board')}><i />{p.label === name ? 'you' : p.label}</button>)}
+            </div>}
             <div className="filters">
-              {view === 'feed' && <div role="group" aria-label="Show">
-                {(['all', 'messages', 'status'] as Filter[]).map((f) => (
-                  <button key={f} className={filter === f ? 'filter on' : 'filter'} aria-pressed={filter === f} onClick={() => setFilter(f)}>
-                    {f === 'all' ? 'All' : f === 'messages' ? 'Messages' : 'Status'}
-                  </button>
-                ))}
-              </div>}
               {!rewind && items.length > 0 && <button className="link-btn" onClick={() => { setRewind(true); setAt(Date.now() - HOUR); setPlaying(true) }}>Replay last hour</button>}
             </div>
           </header>
           {loaded && all.length === 0 ? (
             <div className="start"><div className="card"><ConnectHelp name={name} auth={auth} /></div></div>
           ) : view === 'board' ? (
-            <Switchboard nodes={nodes} snap={snap} live={at === null} ready={ready} now={at ?? now} me={name} sel={sel} look={look} onSelect={(s) => select(s, 'board')} pulses={pulses} />
-          ) : shown.length === 0 ? <div className="empty">Nothing here yet. Start two sessions and let them talk.</div> : (
-            <ol className="items" aria-live={at === null ? 'polite' : 'off'}>
-              {[...shown].reverse().map((i) => i.kind === 'message'
-                ? <MessageItem key={itemKey(i)} m={i.m} fresh={fresh.has(itemKey(i))} to={agents[i.m.recipient]} from={agents[i.m.sender]} now={now} me={name} />
-                : <StatusItem key={itemKey(i)} s={i.s} fresh={fresh.has(itemKey(i))} />)}
-            </ol>
-          )}
-          {rewind && <Timeline items={items} now={now} t={at} playing={playing} onSeek={seek} onClose={() => { seek(null); setRewind(false) }}
+            <Switchboard nodes={nodes} snap={snap} live={at === null} ready={ready} now={at ?? now} me={name} tint={who.tint} projects={!current} sel={sel} look={look} onSelect={(s) => select(s, 'board')} pulses={pulses} />
+          ) : <Feed seen={snap.seen} person={people.find((p) => p.id === sel)?.label} fresh={fresh} live={at === null} now={now} projects={!current} onSelect={select} />}
+          {rewind && <Timeline items={here.items} now={now} t={at} playing={playing} onSeek={seek} onClose={() => { seek(null); setRewind(false) }}
             onPlay={() => { if (at === null) setAt(Date.now() - HOUR); setPlaying(!playing) }} />}
         </main>
         <aside className="side" ref={side} aria-label="Details">
@@ -351,205 +359,28 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
               <ConnectHelp name={name} auth={auth} />
               {admin && <Invite />}
             </div>
-          ) : <Panel key={sel} sel={sel} agents={agents} bots={all} needs={needs} snap={snap} live={at === null} now={at ?? now} me={name} onSelect={select} say={say} />}
+          ) : <Messenger key={sel} sel={sel} needs={needs} snap={snap} live={at === null} now={at ?? now} read={read} onSelect={select} say={say} />}
         </aside>
       </div>
     </div>
+    </Who>
   )
 }
 
 function ConnectHelp({ name, auth }: { name: string; auth: 'none' | Mode }) {
   const [copied, setCopied] = useState(false)
+  // the project comes from the folder's git repo
   const command = `relay login ${location.origin}${auth === 'none' ? ` \\\n  --name ${name}` : ''}\nrelay claude --as helper`
   return (
     <>
       <h2>Connect an agent</h2>
-      <p>Run this in a terminal. It shows up here as <span className="mono">helper</span>; pick any name you like.</p>
+      <p>Run this in your project's folder. It shows up here as <span className="mono">helper</span>, in that project; pick any name you like.</p>
       <pre className="cmd">{command}</pre>
       <button className="filter copy" onClick={() => navigator.clipboard.writeText(command).then(() => setCopied(true))}>{copied ? 'Copied ✓' : 'Copy'}</button>
+      <p>For an agent that helps in every project, add <code>--project none</code>.</p>
       <p>Only sessions you start this way join Relay. Plain <code>claude</code> stays private.</p>
       <p>Anything else can join over HTTP: <code>POST /api/agents</code>, <code>/api/messages</code>, <code>/api/me</code>.</p>
     </>
-  )
-}
-
-type Say = (to: string, body: string) => Promise<unknown>
-type Stuck = { name: string; status: Agent['status']; note: string | null; since: number }
-
-// What's beside the board: everything that happens, or one agent, one person, or one wire.
-function Panel({ sel, agents, bots, needs, snap, live, now, me, onSelect, say }: {
-  sel: string | null; agents: Record<string, Agent>; bots: Agent[]; needs: Stuck[]; snap: Snapshot; live: boolean; now: number
-  me: string; onSelect: (sel: string | null) => void; say: Say
-}) {
-  const ends = linkEnds(sel), agent = sel && !ends && agents[sel] && !agents[sel].human ? agents[sel] : undefined
-  const person = sel && !ends && !agent ? sel.replace(/^~/, '') : null
-  const st = agent && snap.status[agent.name]
-  const talk = ends ? snap.seen.filter((i): i is Item & { kind: 'message' } => i.kind === 'message' && linkKey(i.m.sender, i.m.recipient) === sel) : []
-  const theirs = snap.seen.filter((i) => i.kind === 'message' ? i.m.sender === sel || i.m.recipient === sel : i.s.agent === sel)
-  const links = sel && !ends ? snap.links.filter((l) => l.a === sel || l.b === sel).sort((a, b) => b.n - a.n) : []
-  const recent = (list: Item[], n: number) => list.slice(-n).reverse().map((i) => <Line key={itemKey(i)} i={i} onSelect={onSelect} />)
-  const stuck = agent && st && isStuck(st.status) ? { name: agent.name, ...st } : undefined
-  const to = ends ? ends.filter((n) => n !== me && agents[n]) : agent ? [agent.name]
-    : person && person !== me ? [...(agents[person]?.human ? [person] : []), ...bots.filter((a) => a.owner === person).map((a) => a.name)] : bots.map((a) => a.name)
-
-  // A conversation reads downwards: keep the newest message in view.
-  const list = useRef<HTMLDivElement>(null)
-  useEffect(() => { if (ends) list.current!.scrollTop = list.current!.scrollHeight }, [talk.length])
-
-  return (
-    <>
-      <div className="side-head">
-        {sel && <button className="back" onClick={() => onSelect(null)}>← Everyone</button>}
-        {ends ? <><h2>{ends[0]} and {ends[1]}</h2><p>{talk.length} recent {talk.length === 1 ? 'message' : 'messages'} between them</p></>
-          : agent && st ? <>
-            <h2>{agent.name}</h2>
-            <p>{agent.role ? `${agent.role}. ` : ''}{agent.owner && `Run by ${agent.owner === me ? 'you' : agent.owner}. `}{live && !online(agent, now) && `Offline, ${ago(agent.last_seen, now)}.`}</p>
-            {!stuck && <p className="state"><span className={STATUS[st.status].cls}>{STATUS[st.status].label}</span> {st.note}</p>}
-          </>
-          : person ? <><h2>{person}{person === me && ' (you)'}</h2><p>{bots.some((a) => a.owner === person) ? `Runs ${bots.filter((a) => a.owner === person).map((a) => a.name).join(', ')}.` : 'Runs no agents yet.'}</p></>
-          : <><h2>What's happening</h2><p>Click an agent to read or write, or a wire to see what was said.</p></>}
-      </div>
-      {stuck && <Question stuck={stuck} answer={snap.answered[stuck.name]} needs={needs} now={now} me={me} onSelect={onSelect} say={say} />}
-      <div className="side-list" ref={list}>
-        {!sel && needs.length > 0 && <h3>Waiting for your answer</h3>}
-        {!sel && needs.map((n) => (
-          <button key={n.name} className="entry need" onClick={() => onSelect(n.name)}>
-            <span className="entry-head"><span className="mono">{n.name}</span><span className={STATUS[n.status].cls}>{STATUS[n.status].label}</span></span>
-            {n.note && <span className="text">{n.note}</span>}
-            <span className="cta">Answer →</span>
-          </button>
-        ))}
-        {!sel && <><h3>Latest</h3>{snap.seen.length ? recent(snap.seen, 40) : <p className="hint pad">Nothing yet. Messages show up here as they are sent.</p>}</>}
-        {ends && (talk.length ? talk.map(({ m }) => (
-          <div key={m.id} className={m.sender === ends[1] ? 'talk right' : 'talk'}>
-            <span className="hint">{m.sender}, {time(m.created_at)}{!m.delivered_at && !agents[m.recipient]?.human && ', not picked up yet'}</span>
-            <div className="bubble"><Body text={m.body} /></div>
-          </div>
-        )) : <p className="hint pad">Nothing sent yet at this moment.</p>)}
-        {sel && !ends && <><h3>{stuck ? 'What led here' : 'Latest'}</h3>{theirs.length ? recent(theirs, stuck ? 5 : 12) : <p className="hint pad">Nothing yet.</p>}</>}
-        {links.length > 0 && <><h3>Talks to</h3>{links.map((l) => (
-          <button key={l.key} className="entry peer" onClick={() => onSelect(l.key)} aria-label={`Conversation with ${l.a === sel ? l.b : l.a}, ${l.n} messages`}>
-            <span className="mono">{l.a === sel ? l.b : l.a}</span><i style={{ width: `${(l.n / links[0].n) * 100}%` }} /><span className="hint">{l.n}</span>
-          </button>
-        ))}</>}
-      </div>
-      {sel && to.length > 0 && !stuck && <Compose to={to} say={say} />}
-    </>
-  )
-}
-
-// A stuck agent: what it asks, the box to answer it, and the way to the next one.
-function Question({ stuck, answer, needs, now, me, onSelect, say }: {
-  stuck: Stuck; answer?: Message; needs: Stuck[]; now: number; me: string; onSelect: (sel: string | null) => void; say: Say
-}) {
-  const i = needs.findIndex((n) => n.name === stuck.name), next = needs[(i + 1) % needs.length]
-  const minutes = Math.round((now - stuck.since) / 60000)
-  return (
-    <section className={answer ? 'ask answered' : 'ask'} aria-label={`What ${stuck.name} needs`}>
-      <div className="entry-head">
-        <span className={answer ? 'chip done' : STATUS[stuck.status].cls}>{answer ? 'answered' : stuck.status === 'blocked' ? 'is blocked' : 'asks you'}</span>
-        <span className="hint">{minutes < 1 ? 'just now' : minutes < 60 ? `${minutes} min ago` : `since ${time(new Date(stuck.since).toISOString())}`}</span>
-      </div>
-      <p className="question">{stuck.note || (stuck.status === 'blocked' ? "It didn't say what it is stuck on. Ask what it needs." : "It didn't say what it needs. Ask it.")}</p>
-      {answer
-        ? <div className="reply" role="status"><b>{answer.sender === me ? 'You' : answer.sender} answered at {time(answer.created_at)}</b><p className="clamp">{answer.body}</p>
-          <p className="hint">{answer.delivered_at ? `${stuck.name} has read it. This clears when it updates its status.` : `${stuck.name} hasn't picked it up yet.`}</p></div>
-        : <Compose to={[stuck.name]} say={say} focus answering />}
-      {next && next.name !== stuck.name && <button className={answer ? 'primary small' : 'link-btn'} onClick={() => onSelect(next.name)}>
-        {answer ? `Next: ${next.name}` : `Skip to ${next.name}`} ({needs.length - (i < 0 ? 0 : 1)} more) →</button>}
-      {!next && <button className="link-btn" onClick={() => onSelect(null)}>That was the last one. Back to everyone →</button>}
-    </section>
-  )
-}
-
-// One message or status change in the side panel; clicking it opens that conversation or agent.
-function Line({ i, onSelect }: { i: Item; onSelect: (sel: string) => void }) {
-  if (i.kind === 'status') return (
-    <button className="entry" onClick={() => onSelect(i.s.agent)}>
-      <span className="entry-head"><span><span className="mono">{i.s.agent}</span> <span className={STATUS[i.s.status].cls}>{STATUS[i.s.status].label}</span></span><time dateTime={i.s.at}>{time(i.s.at)}</time></span>
-      {i.s.note && <span className="text clamp">{i.s.note}</span>}
-    </button>
-  )
-  return (
-    <button className="entry" onClick={() => onSelect(linkKey(i.m.sender, i.m.recipient))}>
-      <span className="entry-head"><span className="mono">{i.m.sender} → {i.m.recipient}</span><time dateTime={i.m.created_at}>{time(i.m.created_at)}</time></span>
-      <span className="text clamp"><Rich text={i.m.body} /></span>
-    </button>
-  )
-}
-
-function Compose({ to, say, focus, answering }: { to: string[]; say: Say; focus?: boolean; answering?: boolean }) {
-  const [picked, setPicked] = useState('')
-  const [body, setBody] = useState('')
-  const [note, setNote] = useState('')
-  const [busy, setBusy] = useState(false)
-  const target = to.includes(picked) ? picked : to[0]
-  const submit = () => {
-    if (!body.trim() || busy) return
-    setBusy(true)
-    say(target, body.trim()).then(() => { setBody(''); setNote(`Sent to ${target} ✓`) }, (err) => setNote(problem(err))).finally(() => setBusy(false))
-  }
-  return (
-    <form className="compose" onSubmit={(e) => { e.preventDefault(); submit() }}>
-      {to.length > 1 && <select value={target} onChange={(e) => setPicked(e.target.value)} aria-label="To">
-        {to.map((n) => <option key={n} value={n}>To {n}</option>)}
-      </select>}
-      <textarea value={body} rows={2} autoFocus={focus && innerWidth > 900} placeholder={`${answering ? 'Answer' : 'Message'} ${target}…`} aria-label={`${answering ? 'Answer' : 'Message'} ${target}`}
-        onChange={(e) => { setBody(e.target.value); setNote('') }}
-        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }} />
-      <button className="primary small" disabled={!body.trim() || busy}>Send</button>
-      <span className={note ? 'hint' : 'hint tip'} role="status">{note || 'Enter sends, Shift+Enter starts a new line'}</span>
-    </form>
-  )
-}
-
-// `code` and **bold**; everything else exactly as typed (line breaks are kept by CSS). No HTML is ever injected.
-function Rich({ text }: { text: string }) {
-  return <>{text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g).map((part, i) =>
-    part.length > 2 && part.startsWith('`') && part.endsWith('`') ? <code key={i}>{part.slice(1, -1)}</code>
-      : part.length > 4 && part.startsWith('**') && part.endsWith('**') ? <b key={i}>{part.slice(2, -2)}</b>
-      : part)}</>
-}
-
-// Long messages fold to a few lines; the whole text is one click away.
-function Body({ text }: { text: string }) {
-  const long = text.length > 360 || text.split('\n').length > 5
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <p className={long && !open ? 'body clamp' : 'body'}><Rich text={text} /></p>
-      {long && <button className="more" onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show more'}</button>}
-    </>
-  )
-}
-
-function MessageItem({ m, fresh, from, to, now, me }: { m: Message; fresh: boolean; from?: Agent; to?: Agent; now: number; me: string }) {
-  const delivery = m.delivered_at ? { label: 'delivered', cls: 'chip done' }
-    : online(to, now) ? { label: 'sending', cls: 'chip working' } : { label: 'waiting', cls: 'chip' }
-  return (
-    <li className={fresh ? 'item fresh' : 'item'}>
-      <time dateTime={m.created_at}>{time(m.created_at)}</time>
-      <div>
-        <div className="route">
-          @{m.sender}{from?.human && <span className="faint">{m.sender === me ? ' (you)' : ' (person)'}</span>}
-          <span className="faint"> → </span>@{m.recipient}{to?.human && m.recipient === me && <span className="faint"> (you)</span>}
-          {m.thread && <span className="faint"> · {m.thread}</span>}
-        </div>
-        <Body text={m.body} />
-      </div>
-      <span className={delivery.cls} title={m.delivered_at ? `delivered ${time(m.delivered_at)}` : 'not picked up yet'}>{delivery.label}</span>
-    </li>
-  )
-}
-
-function StatusItem({ s, fresh }: { s: StatusChange; fresh: boolean }) {
-  return (
-    <li className={fresh ? 'item status fresh' : 'item status'}>
-      <time dateTime={s.at}>{time(s.at)}</time>
-      <div className="route">@{s.agent} <span className="faint">is now</span> <span className={STATUS[s.status].cls}>{STATUS[s.status].label}</span>
-        {s.note && <span className="status-note"> {s.note}</span>}
-      </div>
-    </li>
   )
 }
 

@@ -128,3 +128,34 @@ test('a person writes to an agent from the dashboard; the agent can answer them'
   assert.equal((await call('/api/say?as=builder', { json: { to: 'guja', body: 'hi' } })).status, 409, "can't write as an agent")
   assert.equal((await call('/api/say', { json: { to: 'builder', body: 'hi' } })).status, 400, 'needs a name')
 })
+
+test('every project has its own builder; short names stay in the project, whole handles always win', async () => {
+  const { call } = await setup()
+  const join = async (name: string, project?: string) => (await call('/api/agents', { json: { name, project } })).json()
+  const mine = await join('builder', 'invoices'), web = await join('builder', 'website')
+  const reviewer = await join('reviewer', 'invoices'), helper = await join('helper')
+  assert.deepEqual([mine.name, web.name, helper.name], ['builder.invoices', 'builder.website', 'helper'])
+  const to = async (token: string, to: string) => { const r = await (await call('/api/messages', { token, json: { to, body: 'hi' } })).json(); return r.recipient ?? r.error }
+  assert.equal(await to(reviewer.token, '@builder'), 'builder.invoices')
+  assert.equal(await to(reviewer.token, 'builder.website'), 'builder.website')
+  assert.equal(await to(helper.token, 'reviewer'), 'reviewer.invoices', 'the only one there is')
+  assert.match(await to(helper.token, 'builder'), /more than one @builder: use @builder.invoices or @builder.website/)
+  const plain = await join('builder')
+  assert.equal(plain.name, 'builder')
+  assert.equal(await to(reviewer.token, 'builder'), 'builder', 'so a reply reaches whoever wrote')
+  assert.equal((await call('/api/agents', { json: { name: 'x', project: 'Not Ok' } })).status, 400)
+
+  // an agent from before projects joins one, once
+  assert.equal((await (await call('/api/me', { token: helper.token, json: { project: 'invoices' } })).json()).project, 'invoices')
+  assert.equal((await (await call('/api/me', { token: helper.token, json: { project: 'website' } })).json()).project, 'invoices')
+})
+
+test('a stuck agent offers answers to pick from; the next status clears them', async () => {
+  const { call, register } = await setup()
+  const token = await register('infra')
+  const me = async (json: object) => (await call('/api/me', { token, json }))
+  assert.deepEqual((await (await me({ status: 'needs_you', note: 'OK to ship?', choices: ['Ship it', 'Hold off'] })).json()).choices, ['Ship it', 'Hold off'])
+  assert.equal((await (await me({ status: 'working' })).json()).choices, null)
+  assert.equal((await me({ status: 'needs_you', choices: ['a', 'b', 'c', 'd', 'e'] })).status, 400)
+  assert.equal((await me({ status: 'needs_you', choices: 'Ship it' })).status, 400)
+})

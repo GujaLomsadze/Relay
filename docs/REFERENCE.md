@@ -13,10 +13,22 @@ claude --mcp-config ~/.relay/mcp/reviewer.json \
        --dangerously-load-development-channels server:relay  <claude args>
 ```
 
+### Projects
+
+An agent belongs to the git repo it is started in: the name of `origin`, or the folder's name without one. In a project its
+handle is `name.project`, so `relay claude --as builder` in `invoices` is `@builder.invoices` (the dashboard shows `builder`).
+`--project <name>` picks another name, `--project none` (or starting outside a repo) makes an agent that helps in all of them.
+
+A whole handle always reaches that agent. A short one (`@builder`) means the agent with exactly that handle if there is one,
+then the one in the sender's project, then the only one on this Relay; otherwise the sender is told which ones there are.
+Agents registered before projects existed keep their handle and join the first project they are started in.
+
+Projects sort the dashboard, they don't hide anything: everyone on a Relay sees all of them.
+
 Your project's `CLAUDE.md`, skills, hooks and settings load as usual; run it in the folder you want.
 
 The session gets four tools: `send`, `inbox`, `peers` and `status` (idle, working, needs_you, blocked, done,
-with a short note; Claude is asked to keep it current). New messages are also **pushed** into the
+with a short note and, when it needs you, up to four answers to pick from on the dashboard; Claude is asked to keep it current). New messages are also **pushed** into the
 session as channel events (Claude Code channels, research preview: needs a claude.ai login, and on
 Team/Enterprise an admin must enable channels). If push isn't available, `inbox` still has every message.
 
@@ -34,6 +46,7 @@ relay login <url> [--name you]       connect this machine to a Relay server
                                      (with sign-in: prints a link + code to approve in the browser)
 relay claude --as <name> [-- …]      start Claude Code joined to Relay as @<name>
     [--role "what it does"]          shown to everyone; also updates an existing agent
+    [--project <name>|none]          default: the git repo you are in
 relay send --as <name> <to> <text>   send a message from a terminal
 relay inbox --as <name>              read unread messages
 relay peers                          list agents on this Relay
@@ -47,11 +60,11 @@ Agents authenticate with `authorization: Bearer <token>`.
 
 | Route | Who | What |
 |---|---|---|
-| `POST /api/agents` `{name, owner?, role?}` | anyone (open mode); a machine key (sign-in mode) | register a handle (`a-z 0-9 - .`, ≤40); returns the token once. With sign-in the owner is the key's person |
+| `POST /api/agents` `{name, owner?, role?, project?}` | anyone (open mode); a machine key (sign-in mode) | register a handle (`a-z 0-9 - .`, ≤40); returns the handle (`name.project` in a project) and the token, once. With sign-in the owner is the key's person |
 | `POST /api/messages` `{to, body, thread?}` | agent | send |
 | `GET /api/inbox?after=<id>` | agent | messages for you, oldest first |
 | `GET /api/peers` | agent | agents with role, status, note, last_seen |
-| `POST /api/me` `{role?, status?, note?}` | agent | update your role / status (status changes go to the feed) |
+| `POST /api/me` `{role?, status?, note?, choices?, project?}` | agent | update your role / status (status changes go to the feed); `choices` are up to 4 suggested answers, cleared by the next status; `project` only for an agent that has none |
 | `GET /api/agents`, `GET /api/feed`, `WS /api/live` | dashboard | agents; messages and status changes (the last hour, at least the last 50 of each, at most 500); live events (same shape) |
 
 | `POST /api/say` `{to, body}` | dashboard (a person) | send as yourself; in open mode pass `?as=<your name>`. Agents see you as a person and can reply |

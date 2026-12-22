@@ -2,28 +2,24 @@
 import type { Link, Node } from './model.ts'
 
 export type Point = { x: number; y: number }
-export type Place = { pos: Record<string, Point>; w: number; h: number }
+export type Place = { pos: Record<string, Point>; rings: Record<string, number>; w: number; h: number } // rings: the radius around each person
+type Group = { hub?: string; ids: string[] } // a person in the middle, their agents around them
 type Wire = Pick<Link, 'a' | 'b'>
 
 const GAP = 145 // between neighbours on a ring: room for a name and a wire
 const SIDE = 95, TOP = 44, BOTTOM = 76 // around a ring, so wires between groups have a corridor
 
-// Evenly spaced points on an ellipse, by distance along it (equal angles would bunch up at the ends of a flat one).
-function ring(k: number, rx: number, ry: number): Point[] {
-  const N = 240, start = k === 2 ? -Math.PI / 4 : -Math.PI / 2, pts: Point[] = [], len = [0]
-  for (let i = 0; i <= N; i++) {
-    const t = start + (i / N) * 2 * Math.PI
-    pts.push({ x: rx * Math.cos(t), y: ry * Math.sin(t) })
-    if (i) len.push(len[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y))
-  }
-  return Array.from({ length: k }, (_, j) => pts[len.findIndex((l) => l >= (j / k) * len[N] - 1e-9)])
-}
+// Evenly spaced points on a circle.
+const ring = (k: number, r: number): Point[] => Array.from({ length: k }, (_, j) => {
+  const t = (k === 2 ? -Math.PI / 4 : -Math.PI / 2) + (j / k) * 2 * Math.PI
+  return { x: r * Math.cos(t), y: r * Math.sin(t) }
+})
 
 // Rings in rows, choosing the row width that leaves the biggest picture on a screen of this shape.
-function pack(groups: string[][], aspect: number): Place {
-  const boxes = groups.map((ids) => {
-    const k = ids.length, r = k < 2 ? 0 : Math.max(98, (k * GAP) / (2 * Math.PI)), rx = r * 1.12, ry = r * 0.88
-    return { ids, at: ring(k, rx, ry), w: 2 * rx + 2 * SIDE, h: 2 * ry + TOP + BOTTOM }
+function pack(groups: Group[], aspect: number): Place {
+  const boxes = groups.map(({ hub, ids }) => {
+    const k = ids.length, r = !k || (k === 1 && !hub) ? 0 : Math.max(125, (k * GAP) / (2 * Math.PI))
+    return { hub, ids, r, at: ring(k, r), w: 2 * r + 2 * SIDE, h: 2 * r + TOP + BOTTOM }
   })
   const total = boxes.reduce((s, b) => s + b.w, 0)
   let best: { rows: (typeof boxes)[]; w: number; h: number; size: number } | null = null
@@ -40,19 +36,20 @@ function pack(groups: string[][], aspect: number): Place {
     if (!best || size < best.size - 1) best = { rows, w, h, size }
     if (limit >= total) break
   }
-  const { rows, w, h } = best!, pos: Place['pos'] = {}
+  const { rows, w, h } = best!, pos: Place['pos'] = {}, rings: Place['rings'] = {}
   let y = 0
   for (const row of rows) {
     const tall = Math.max(...row.map((b) => b.h)), spare = (w - row.reduce((s, b) => s + b.w, 0)) / row.length
     let x = 0
     for (const b of row) {
       const cx = x + (b.w + spare) / 2, cy = y + (tall - BOTTOM + TOP) / 2
+      if (b.hub) { pos[b.hub] = { x: cx, y: cy }; rings[b.hub] = b.r }
       b.ids.forEach((id, i) => { pos[id] = { x: cx + b.at[i].x, y: cy + b.at[i].y } })
       x += b.w + spare
     }
     y += tall
   }
-  return { pos, w, h }
+  return { pos, rings, w, h }
 }
 
 const side = (a: Point, b: Point, c: Point) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
@@ -82,17 +79,20 @@ function mess(pos: Place['pos'], wires: Wire[], ids: string[]): number {
   return cost
 }
 
-// Each person and their agents share a ring. Seats and rings are swapped around for as long as that untangles the wires.
+// Each person sits in the middle of their agents. Seats and rings are swapped around for as long as that untangles the wires.
 export function layout(nodes: Node[], links: Wire[], aspect: number): Place {
-  if (!nodes.length) return { pos: {}, w: 1, h: 1 }
+  if (!nodes.length) return { pos: {}, rings: {}, w: 1, h: 1 }
   const ids = nodes.map((n) => n.id), known = new Set(ids)
   const wires = links.filter((l) => l.a !== l.b && known.has(l.a) && known.has(l.b)).sort((p, q) => (p.a + p.b < q.a + q.b ? -1 : 1))
-  let groups = [...new Set(nodes.map((n) => n.group))].sort().map((g) => nodes.filter((n) => n.group === g).map((n) => n.id).sort())
+  let groups: Group[] = [...new Set(nodes.map((n) => n.group))].sort().map((g) => {
+    const all = nodes.filter((n) => n.group === g)
+    return { hub: all.find((n) => n.person)?.id, ids: all.filter((n) => !n.person).map((n) => n.id).sort() }
+  })
   let best = pack(groups, aspect), cost = mess(best.pos, wires, ids)
   // shortcut: a fixed work budget, so a very large board stays quick but less tidy; use a real graph layout if boards pass ~60 agents.
   let budget = 6e6
   const price = wires.length * (wires.length / 2 + ids.length) + 1
-  const attempt = (next: string[][]) => {
+  const attempt = (next: Group[]) => {
     if ((budget -= price) < 0) return false
     const p = pack(next, aspect), c = mess(p.pos, wires, ids)
     if (c >= cost - 1) return false
@@ -104,11 +104,11 @@ export function layout(nodes: Node[], links: Wire[], aspect: number): Place {
     better = false
     for (let i = 0; i < groups.length; i++) for (let j = i + 1; j < groups.length; j++) better = attempt(swap(groups, i, j)) || better
     for (let g = 0; g < groups.length; g++) {
-      const put = (seats: string[]) => attempt(groups.map((x, n) => (n === g ? seats : x)))
-      for (let i = 0; i < groups[g].length; i++) {
-        for (let j = i + 1; j < groups[g].length; j++) better = put(swap(groups[g], i, j)) || better
-        better = put([...groups[g].slice(i), ...groups[g].slice(0, i)]) || better
-        better = put([...groups[g].slice(i), ...groups[g].slice(0, i)].reverse()) || better
+      const put = (seats: string[]) => attempt(groups.map((x, n) => (n === g ? { ...x, ids: seats } : x)))
+      for (let i = 0; i < groups[g].ids.length; i++) {
+        for (let j = i + 1; j < groups[g].ids.length; j++) better = put(swap(groups[g].ids, i, j)) || better
+        better = put([...groups[g].ids.slice(i), ...groups[g].ids.slice(0, i)]) || better
+        better = put([...groups[g].ids.slice(i), ...groups[g].ids.slice(0, i)].reverse()) || better
       }
     }
   }
@@ -127,19 +127,19 @@ export function along(c: Curve, t: number): Point {
 }
 
 // The bend that keeps a wire off everyone else's dot and name, unless that takes a big detour: crossing one name beats leaving the board.
-export function route(a: string, b: string, pos: Place['pos']): number {
+export function route(a: string, b: string, pos: Place['pos'], rings: Place['rings'] = {}): number {
   let best = 0, least = Infinity
-  for (const bend of [0.07, -0.07, 0.16, -0.16, 0.26, -0.26]) {
+  for (const bend of [0.07, -0.07, 0.16, -0.16, 0.26, -0.26, 0.4, -0.4]) {
     const c = curve(pos[a], pos[b], bend), hit = new Set<string>()
     for (let i = 1; i < 30; i++) {
       const m = along(c, i / 30)
       for (const id in pos) {
         if (id === a || id === b) continue
         const dx = Math.abs(m.x - pos[id].x), dy = m.y - pos[id].y
-        if (Math.hypot(dx, dy) < 18 || (dx < 50 && dy > 10 && dy < 34)) hit.add(id)
+        if (id in rings ? dx < 32 && dy > -32 && dy < 46 : Math.hypot(dx, dy) < 18 || (dx < 50 && dy > 10 && dy < 34)) hit.add(id)
       }
     }
-    const cost = hit.size + Math.abs(bend) * 4
+    const cost = [...hit].reduce((n, id) => n + (id in rings ? 3 : 1), 0) + Math.abs(bend) * 4
     if (cost < least) { least = cost; best = bend }
     if (!hit.size) break
   }

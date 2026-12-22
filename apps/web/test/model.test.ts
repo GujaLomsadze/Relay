@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { crossings, layout, route } from '../src/layout.ts'
-import { buildNodes, linkEnds, linkKey, merge, snapshot, type Agent, type Item } from '../src/model.ts'
+import { buildNodes, linkEnds, linkKey, merge, scope, snapshot, tints, type Agent, type Item } from '../src/model.ts'
 
 const now = Date.parse('2026-12-22T12:00:00Z')
 const iso = (min: number) => new Date(now + min * 60_000).toISOString()
@@ -73,4 +73,24 @@ test('layout untangles wires, and wires bend around agents in their way', () => 
   assert.equal(crossings(layout(nodes, wires, 1.5).pos, wires), 0)
   assert.equal(Math.abs(route('a', 'b', { a: { x: 0, y: 0 }, b: { x: 400, y: 0 } })), 0.07)
   assert.ok(Math.abs(route('a', 'b', { a: { x: 0, y: 0 }, b: { x: 200, y: 0 }, c: { x: 100, y: 0 } })) > 0.07)
+})
+
+test('a project shows its agents, whoever they talk with, and what was said there', () => {
+  const agents = table(agent('builder.invoices', 'guja', { project: 'invoices' }), agent('builder.website', 'nika', { project: 'website' }),
+    agent('docs', 'guja'), agent('infra', 'sam'), agent('sam', 'sam', { human: true }))
+  const items = [msg(1, 'docs', 'builder.invoices', -5, null), msg(2, 'builder.website', 'infra', -4, null), msg(3, 'sam', 'builder.website', -3, null),
+    { kind: 'status', s: { id: 1, agent: 'docs', status: 'done', note: null, at: iso(-1) } } as Item]
+  const names = (p: string | null) => Object.keys(scope(agents, items, p).agents).sort()
+  assert.deepEqual(names('invoices'), ['builder.invoices', 'docs'])
+  assert.deepEqual(names('website'), ['builder.website', 'infra', 'sam'])
+  assert.equal(names(null).length, 5)
+  assert.deepEqual(scope(agents, items, 'website').items.map((i) => i.kind === 'message' && i.m.id), [2, 3])
+  assert.deepEqual(buildNodes(agents, 'guja', now, false).nodes.filter((n) => n.label === 'builder').map((n) => n.id), ['builder.invoices', 'builder.website'])
+  const t = tints(agents, 'guja')
+  assert.equal(new Set([t.guja, t.nika, t.sam]).size, 3, 'everyone has their own colour')
+})
+
+test('people sit in the middle of their agents', () => {
+  const nodes = crowd([5, 3]), { pos, rings } = layout(nodes, [], 1.5)
+  for (const n of nodes) if (!n.person) assert.ok(Math.abs(Math.hypot(pos[n.id].x - pos[n.group].x, pos[n.id].y - pos[n.group].y) - rings[n.group]) < 0.01)
 })

@@ -4,7 +4,8 @@ import { dirname, join } from 'node:path'
 
 // One file per machine: which Relay server, who you are, and a token + read cursor per agent.
 // key: this machine's key on a Relay with sign-in (relay login), needed to add agents there.
-export type AgentCfg = { token: string; read: number }
+// project: '' = tied to none, undefined = registered before projects existed.
+export type AgentCfg = { token: string; read: number; project?: string }
 export type Config = { server?: string; owner?: string; key?: string; agents: Record<string, AgentCfg> }
 
 export const configPath = () => process.env.RELAY_CONFIG ?? join(homedir(), '.relay', 'config.json')

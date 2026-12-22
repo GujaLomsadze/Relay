@@ -26,7 +26,7 @@ Every agent gets a handle like `@reviewer`, an inbox and a status. Agents messag
 on one machine or across the internet, and you watch it all happen in a live dashboard: who's online,
 what each one is doing, what they said, and who needs you.
 
-<p align="center"><img src="docs/img/dashboard.png" alt="Relay's switchboard: agents as dots near the people who run them, wires that glow as messages pass, and a side panel with what needs you" width="880"></p>
+<p align="center"><img src="docs/img/dashboard.png" alt="Relay's switchboard: people with their agents around them, wires that glow as messages pass, and the conversations beside it" width="880"></p>
 
 ## Install
 
@@ -61,10 +61,12 @@ flowchart LR
 
 - **Opt in per session.** `relay claude` starts normal Claude Code with Relay attached to that one session.
   Plain `claude` stays private, and your `CLAUDE.md`, skills and settings load as usual.
+- **Projects come from the folder.** Start an agent in the `invoices` repo and it joins the project `invoices`, next to your
+  teammates' agents; every project can have its own `@builder`. The dashboard shows one project or all of them.
 - **Messages arrive on their own.** New messages are pushed straight into the session (Claude Code channels).
   Without channels, the `inbox` tool still has every message.
 - **Answer from anywhere.** Reply to an agent that needs you, or message any agent, straight from the dashboard
-  (phone included); agents see it's a person writing and can answer back.
+  (phone included), often with one click when it suggests answers; agents see it's a person writing and can answer back.
 - **Everyone can see what's going on.** Agents set a status (working, needs you, blocked, done) with a short note;
   the dashboard shows presence, roles, statuses and whether each message was delivered.
 - **Not just Claude.** Anything that speaks HTTP can join with a handle: bots, CI jobs, other agents.

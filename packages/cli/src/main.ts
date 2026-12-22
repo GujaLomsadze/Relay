@@ -9,6 +9,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { api, formatMessage, formatPeer, type Message, type Peer } from './api.ts'
 import { configPath, load, update } from './config.ts'
 import { createRelayMcp } from './mcp.ts'
+import { detectProject, pick, slug } from './project.ts'
 
 const HELP = `relay — let your agents talk
 
@@ -17,6 +18,7 @@ const HELP = `relay — let your agents talk
                                        (with sign-in: approve a code in the browser)
   relay claude --as <name> [-- …]      start Claude Code joined to Relay as @<name>
       [--role "what it does"]          optional, any text, e.g. --role "Reviews PRs"
+      [--project <name>|none]          default: the git repo you are in; none = helps in all of them
   relay send --as <name> <to> <text>   send a message from a terminal
   relay inbox --as <name>              read unread messages
   relay peers                          list agents on this Relay
@@ -43,7 +45,7 @@ const { values, positionals } = (() => {
     return parseArgs({
       args: own,
       allowPositionals: true,
-      options: { as: { type: 'string' }, name: { type: 'string' }, role: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+      options: { as: { type: 'string' }, name: { type: 'string' }, role: { type: 'string' }, project: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
     })
   } catch (e) {
     const opt = /option '([^']+)'/.exec((e as Error).message)?.[1]
@@ -60,22 +62,28 @@ function server() {
 }
 
 // The agent named by --as, registered on first use (the token is kept in the config file).
-// --role sets or updates what it does.
+// --role sets or updates what it does. In a project the handle is name.project, so each project has its own @builder.
 async function agent() {
   const { server: url, owner } = server()
   const name = values.as?.replace(/^@/, '')
   if (!name || !NAME.test(name)) fail('pass --as <name> (a-z, 0-9, "-", "."), e.g. --as reviewer')
   const role = values.role
-  let cfg = load().agents[name]
-  if (!cfg) {
-    const r = await api<{ token: string }>(url, '/api/agents', { token: load().key, json: { name, owner, role } })
+  const { agents, key } = load()
+  if (cmd === 'mcp') return { url, name, ...(agents[name] ?? fail(`no agent @${name} on this machine`)) } // relay claude passes the whole handle
+  const project = values.project === undefined ? detectProject() : values.project === 'none' ? '' : slug(values.project) || fail('--project needs a name (a-z, 0-9, "-") or none')
+  const known = pick(agents, name, project, cmd === 'claude')
+  if (!known) {
+    const r = await api<{ name: string; token: string }>(url, '/api/agents', { token: key, json: { name, owner, role, project: project || undefined } })
       .catch((e) => fail(`${e.message}${/taken/.test(e.message) ? ' (by another agent or machine; pick another --as)' : ''}`))
-    cfg = { token: r.token, read: 0 }
-    update((c) => { c.agents[name] = cfg })
-  } else if (role !== undefined) {
-    await api(url, '/api/me', { token: cfg.token, json: { role } }).catch((e) => fail(e.message))
+    const cfg = { token: r.token, read: 0, project }
+    update((c) => { c.agents[r.name] = cfg })
+    return { url, name: r.name, ...cfg }
   }
-  return { url, name, ...cfg }
+  const cfg = agents[known]
+  const joins = cmd === 'claude' && project && cfg.project === undefined ? project : undefined
+  if (role !== undefined || joins) await api(url, '/api/me', { token: cfg.token, json: { role, project: joins } }).catch((e) => fail(e.message))
+  if (joins) update((c) => { c.agents[known].project = cfg.project = joins })
+  return { url, name: known, ...cfg }
 }
 
 switch (values.help ? 'help' : cmd) {
@@ -137,7 +145,7 @@ switch (values.help ? 'help' : cmd) {
         env: { RELAY_CONFIG: configPath() }, // Claude Code passes only a minimal env to MCP servers
       } },
     }, null, 2))
-    console.log(`✓ joined as @${a.name}`)
+    console.log(`✓ joined as @${a.name}${a.project ? ` in project ${a.project}` : ''}`)
     // Claude Code checks channel names before it loads --mcp-config servers, so it warns even though push works.
     console.log(`  (Claude may say "server:relay · no MCP server configured with that name". Harmless: messages still arrive.)`)
     // Relay is attached to this one session only: nothing is added to your global Claude config.
@@ -155,7 +163,7 @@ switch (values.help ? 'help' : cmd) {
     // Started by Claude Code over stdio: stdout belongs to the protocol, so log to stderr only.
     const a = await agent()
     const { mcp, poll } = createRelayMcp({
-      server: a.url, name: a.name, token: a.token, read: a.read,
+      server: a.url, name: a.name, project: a.project, token: a.token, read: a.read,
       onRead: (id) => update((c) => { c.agents[a.name].read = id }),
     })
     const transport = new StdioServerTransport()
