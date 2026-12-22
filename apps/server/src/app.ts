@@ -78,10 +78,13 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
   })
 
   // Recent history as FeedEvents, oldest first: messages and status changes, interleaved by time.
+  // The last 50 of each, plus everything from the last hour (at most 500 of each) so the dashboard can replay it.
   app.get('/api/feed', human, async (c) => {
     const [ms, ss] = await Promise.all([
-      db.query(`select ${MSG_COLS} from messages order by id desc limit 50`),
-      db.query('select id, agent, status, note, at from statuses order by id desc limit 50'),
+      db.query(`select ${MSG_COLS} from (select *, row_number() over (order by id desc) as n from messages order by id desc limit 500) m
+        where n <= 50 or created_at > now() - interval '1 hour'`),
+      db.query(`select id, agent, status, note, at from (select *, row_number() over (order by id desc) as n from statuses order by id desc limit 500) s
+        where n <= 50 or at > now() - interval '1 hour'`),
     ])
     const events: FeedEvent[] = [
       ...ms.rows.map((message): FeedEvent => ({ type: 'message', message })),

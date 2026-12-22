@@ -5,7 +5,8 @@ import { isPrivateHost } from '../src/auth.ts'
 import { openDb } from '../src/db.ts'
 
 async function setup() {
-  const { app, feed } = createApp(await openDb(), 'none')
+  const db = await openDb()
+  const { app, feed } = createApp(db, 'none')
   const call = (path: string, init: { method?: string; token?: string; json?: unknown } = {}) =>
     app.request(path, {
       method: init.method ?? (init.json ? 'POST' : 'GET'),
@@ -13,7 +14,7 @@ async function setup() {
       body: init.json ? JSON.stringify(init.json) : undefined,
     })
   const register = async (name: string) => (await (await call('/api/agents', { json: { name } })).json()).token as string
-  return { call, register, feed }
+  return { call, register, feed, db }
 }
 
 test('two agents exchange a message; delivery and the feed see it', async () => {
@@ -71,6 +72,18 @@ test('agents set a role and a status; status changes land in the feed', async ()
 
   const history = await (await call('/api/feed')).json()
   assert.deepEqual(history.map((e: any) => [e.type, e.status?.status]), [['status', 'working']])
+})
+
+test('the feed holds the whole last hour, and at least the last 50', async () => {
+  const { call, register, db } = await setup()
+  await register('a')
+  const add = (n: number, age: string) => db.query(
+    `insert into messages (sender, recipient, body, created_at) select 'a', 'a', 'hi', now() - $1::interval from generate_series(1, ${n})`, [age])
+  const count = async () => (await (await call('/api/feed')).json()).length
+  await add(70, '2 hours')
+  assert.equal(await count(), 50)
+  await add(80, '30 minutes')
+  assert.equal(await count(), 80)
 })
 
 test('rejects bad names, taken names, missing tokens and unknown recipients', async () => {

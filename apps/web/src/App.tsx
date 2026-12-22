@@ -1,45 +1,19 @@
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-type Status = 'idle' | 'working' | 'needs_you' | 'blocked' | 'done'
-type Agent = {
-  name: string; owner: string; role: string | null; human?: boolean // human: a person writing from the dashboard
-  status: Status; note: string | null; status_at: string | null; last_seen: string | null
-}
-type Message = {
-  id: number; sender: string; recipient: string; thread: string | null; body: string
-  created_at: string; delivered_at: string | null
-}
-type StatusChange = { id: number; agent: string; status: Status; note: string | null; at: string }
-type FeedEvent =
-  | { type: 'agent'; agent: Agent }
-  | { type: 'message'; message: Message }
-  | { type: 'status'; status: StatusChange }
-  | { type: 'delivered'; ids: number[]; at: string }
-type Item = { kind: 'message'; m: Message } | { kind: 'status'; s: StatusChange }
+import { HOUR, buildNodes, itemAt, itemKey, linkEnds, linkKey, merge, online, snapshot, toItem, type Agent, type FeedEvent, type Item, type Message, type Snapshot, type StatusChange } from './model.ts'
+import { LampKey, STATUS, Switchboard, Timeline, type Pulse } from './Switchboard.tsx'
+
 type Filter = 'all' | 'messages' | 'status'
 type User = { name: string; admin: boolean }
 
-const ONLINE_MS = 15_000 // relay mcp polls every 2 s
-const STATUS: Record<Status, { label: string; cls: string }> = {
-  idle: { label: 'idle', cls: 'chip' },
-  working: { label: 'working', cls: 'chip working' },
-  needs_you: { label: 'needs you', cls: 'chip needs' },
-  blocked: { label: 'blocked', cls: 'chip blocked' },
-  done: { label: 'done', cls: 'chip done' },
-}
-
 const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 32)
 const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour12: false })
-const online = (a?: Agent, now = Date.now()) => !!a?.last_seen && now - Date.parse(a.last_seen) < ONLINE_MS
 const ago = (iso: string | null, now: number) => {
   if (!iso) return 'never seen'
   const m = Math.round((now - Date.parse(iso)) / 60000)
   return m < 1 ? 'seen just now' : m < 60 ? `seen ${m}m ago` : m < 1440 ? `seen ${Math.round(m / 60)}h ago` : `seen ${Math.round(m / 1440)}d ago`
 }
-const itemKey = (i: Item) => (i.kind === 'message' ? `m${i.m.id}` : `s${i.s.id}`)
-const toItem = (e: FeedEvent): Item | null =>
-  e.type === 'message' ? { kind: 'message', m: e.message } : e.type === 'status' ? { kind: 'status', s: e.status } : null
 
 async function post<T = any>(path: string, json: unknown): Promise<T> {
   const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(json) })
@@ -217,20 +191,35 @@ function Invite({ onMade }: { onMade?: () => void }) {
   )
 }
 
+const REPLAY_SPEED = 110 // an hour plays in about 33 seconds
+
 function Dashboard({ name, auth, admin, device, onLeave }: {
   name: string; auth: 'none' | Mode; admin?: boolean; device?: string | null; onLeave: () => void
 }) {
   const [agents, setAgents] = useState<Record<string, Agent>>({})
   const [items, setItems] = useState<Item[]>([])
+  const [loaded, setLoaded] = useState(false)
   const [connected, setConnected] = useState(false)
   const [fresh, setFresh] = useState(new Set<string>())
   const [filter, setFilter] = useState<Filter>('all')
   const [now, setNow] = useState(Date.now())
+  const [view, setView] = useState<'board' | 'feed'>(() => (localStorage.getItem('relay.view') === 'feed' ? 'feed' : 'board'))
+  const [sel, setSel] = useState<string | null>(null) // a node id or a cable (linkKey)
+  const [connecting, setConnecting] = useState(false) // the side panel shows how to connect an agent
+  const [showAll, setShowAll] = useState(false)
+  const [at, setAt] = useState<number | null>(null) // null = live, else the moment being looked at
+  const [playing, setPlaying] = useState(false)
+  const pulses = useRef<Pulse[]>([])
+  const live = useRef(true)
+  live.current = at === null
+  const side = useRef<HTMLElement>(null)
 
   useEffect(() => {
     const loadAgents = () => fetch('/api/agents').then((r) => r.json())
-      .then((list: Agent[]) => setAgents(Object.fromEntries(list.map((a) => [a.name, a]))))
-    fetch('/api/feed').then((r) => r.json()).then((evs: FeedEvent[]) => setItems(evs.map(toItem).filter((i): i is Item => !!i)))
+      .then((list: Agent[]) => { setAgents(Object.fromEntries(list.map((a) => [a.name, a]))); setLoaded(true) })
+    // Runs on every (re)connect, so nothing sent while the connection was down goes missing.
+    const loadFeed = () => fetch('/api/feed').then((r) => r.json())
+      .then((evs: FeedEvent[]) => setItems((list) => merge(list, evs.map(toItem).filter((i): i is Item => !!i))))
     loadAgents()
     // Presence comes from last_seen, which only changes in the database: refresh it, and re-render "seen 3m ago".
     // shortcut: polls every 5 s; push presence over the WebSocket if the agent list ever gets large.
@@ -239,7 +228,7 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
     let ws: WebSocket, retry: number, stopped = false
     const connect = () => {
       ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/live`)
-      ws.onopen = () => setConnected(true)
+      ws.onopen = () => { setConnected(true); loadFeed() }
       ws.onclose = () => { setConnected(false); if (!stopped) retry = window.setTimeout(connect, 2000) }
       ws.onmessage = (e) => {
         const ev: FeedEvent = JSON.parse(e.data)
@@ -250,8 +239,10 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
         }
         const item = toItem(ev)
         if (item) {
-          setItems((list) => [...list.slice(-299), item])
+          setItems((list) => merge(list, [item]))
           setFresh((f) => new Set(f).add(itemKey(item)))
+          // A hidden tab draws nothing: don't let light pile up for when it comes back.
+          if (item.kind === 'message' && live.current && !document.hidden) pulses.current.push({ from: item.m.sender, to: item.m.recipient, at: performance.now(), ms: 1500 })
         }
       }
     }
@@ -259,15 +250,41 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
     return () => { stopped = true; clearInterval(tick); clearTimeout(retry); ws.close() }
   }, [])
 
-  const all = Object.values(agents).filter((a) => !a.human)
+  // Replay: move the clock on ten times a second and send the light of every message it passes.
+  useEffect(() => {
+    if (!playing || at === null) return
+    const timer = setTimeout(() => {
+      const next = at + 100 * REPLAY_SPEED
+      for (const i of items) if (i.kind === 'message' && itemAt(i) > at && itemAt(i) <= next) {
+        pulses.current.push({ from: i.m.sender, to: i.m.recipient, at: performance.now(), ms: 750 })
+      }
+      if (next >= Date.now()) { setPlaying(false); setAt(null) } else setAt(next)
+    }, 100)
+    return () => clearTimeout(timer)
+  }, [playing, at])
+  const seek = (t: number | null) => { setPlaying(false); setAt(t); pulses.current = [] }
+
+  const select = (s: string | null) => {
+    setSel(s); setConnecting(false)
+    // On small screens the panel is below the board: bring it into view.
+    if (s && innerWidth <= 900) requestAnimationFrame(() => side.current?.scrollIntoView({ block: 'start' }))
+  }
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { setSel(null); setConnecting(false) } }
+    addEventListener('keydown', esc)
+    return () => removeEventListener('keydown', esc)
+  }, [])
+
+  const all = Object.values(agents).filter((a) => !a.human).sort((a, b) => a.name.localeCompare(b.name))
   // People write as themselves; in open mode that's the name they typed.
-  const say = (to: string, body: string) => post(`/api/say${auth === 'none' ? `?as=${encodeURIComponent(name)}` : ''}`, { to, body })
-  // Online first, then the ones that need a human, then by name.
-  const rank = (a: Agent) => (online(a, now) ? 0 : 2) + (a.status === 'needs_you' ? 0 : 1)
-  const sorted = [...all].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
-  const onlineCount = all.filter((a) => online(a, now)).length
-  const needs = all.filter((a) => a.status === 'needs_you' || a.status === 'blocked')
-  const shown = items.filter((i) => filter === 'all' || (filter === 'messages' ? i.kind === 'message' : i.kind === 'status'))
+  const say = (to: string, body: string) => post(`/api/say${auth === 'none' ? `?as=${encodeURIComponent(name)}` : ''}`, { to, body }).then(() => seek(null))
+  const snap = useMemo(() => snapshot(agents, items, at), [agents, items, at])
+  const { nodes, hidden } = buildNodes(agents, name, now, showAll)
+  const needs = all.map((a) => ({ name: a.name, ...snap.status[a.name] }))
+    .filter((a) => a.status === 'needs_you' || a.status === 'blocked')
+    .sort((a, b) => b.status.localeCompare(a.status))
+  const shown = snap.seen.filter((i) => filter === 'all' || (filter === 'messages' ? i.kind === 'message' : i.kind === 'status')).slice(-300)
+  const show = (v: typeof view) => { localStorage.setItem('relay.view', v); setView(v) }
 
   return (
     <div className="shell">
@@ -275,45 +292,33 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
         <div className="banner" role="status"><b>Open mode</b> — anyone on this network can join with any name.</div>
       )}
       <div className="top">
-        <Logo /><span className="brand">relay</span><span className="pill">{location.host}</span>
+        <Logo /><span className="brand">relay</span>
+        <div className="seg" role="group" aria-label="View">
+          <button aria-pressed={view === 'board'} onClick={() => show('board')}>Switchboard</button>
+          <button aria-pressed={view === 'feed'} onClick={() => show('feed')}>Feed</button>
+        </div>
+        <button className="filter" aria-pressed={connecting} onClick={() => { setConnecting(!connecting); if (!connecting && innerWidth <= 900) requestAnimationFrame(() => side.current?.scrollIntoView()) }}>+ Connect an agent</button>
         <div className="me">
+          {/* Steps through the agents that are stuck, one per click. */}
+          {needs.length > 0 && <button className="primary small" onClick={() => select(needs[(needs.findIndex((n) => n.name === sel) + 1) % needs.length].name)}>
+            {needs.length} {needs.length === 1 ? 'needs' : 'need'} you
+          </button>}
           <span className="avatar" aria-hidden="true">{name[0].toUpperCase()}</span>
-          <span>{name}</span>
+          <span className="who">{name}</span>
           {admin && <a className="link-btn" href="/admin">Admin</a>}
           <button className="link-btn" onClick={onLeave}>{auth === 'none' ? 'Leave' : 'Sign out'}</button>
         </div>
       </div>
+      {device && <ApproveDevice code={device} />}
       <div className="layout">
-        <nav className="side" aria-label="Agents">
-          <div className="label">Agents <span className="count">{onlineCount}/{all.length} online</span></div>
-          {sorted.length ? sorted.map((a) => <AgentRow key={a.name} a={a} now={now} mine={a.owner === name} />)
-            : <p className="hint" style={{ padding: '0 12px' }}>No agents yet — see “Connect a session”.</p>}
-        </nav>
         <main className="main">
-          {(device || needs.length > 0) && <div className="alerts">
-            {device && <ApproveDevice code={device} />}
-            {needs.length > 0 && (
-              <section className="card attention" aria-label="Needs attention">
-                <h2 style={{ fontSize: 18 }}>Needs you <span className="count faint">{needs.length}</span></h2>
-                {needs.map((a) => (
-                  <div key={a.name} className="need">
-                    <div className="need-head">
-                      <span className={STATUS[a.status].cls}>{STATUS[a.status].label}</span>
-                      <span className="mono">@{a.name}</span>
-                      {a.note && <p>{a.note}</p>}
-                    </div>
-                    <Reply to={a.name} say={say} />
-                  </div>
-                ))}
-              </section>
-            )}
-          </div>}
-          <section className="feed" aria-label="Live feed">
-            <header>
-              <div>
-                <h1>Live feed <span className={connected ? 'live' : 'live off'}>{connected ? '● live' : '○ reconnecting'}</span></h1>
-                <p>Every message and status change, as it happens.</p>
-              </div>
+          <header className="main-head">
+            <h1>{view === 'board' ? 'Switchboard' : 'Feed'}</h1>
+            {at !== null ? <span className="live past">looking back</span>
+              : <span className={connected ? 'live' : 'live off'}>{connected ? '● live' : '○ reconnecting'}</span>}
+            <span className="hint">{all.filter((a) => online(a, now)).length} of {all.length} agents online</span>
+            {(hidden > 0 || showAll) && view === 'board' && <button className="link-btn" title="Agents nobody has seen for a day" onClick={() => setShowAll(!showAll)}>{showAll ? 'Hide inactive' : `Show ${hidden} inactive`}</button>}
+            {view === 'board' ? <LampKey /> : (
               <div className="filters" role="group" aria-label="Show">
                 {(['all', 'messages', 'status'] as Filter[]).map((f) => (
                   <button key={f} className={filter === f ? 'filter on' : 'filter'} aria-pressed={filter === f} onClick={() => setFilter(f)}>
@@ -321,74 +326,151 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
                   </button>
                 ))}
               </div>
-            </header>
-            {shown.length === 0 ? <div className="empty">Nothing here yet. Start two sessions and let them talk.</div> : (
-              <ol className="items" aria-live="polite">
-                {[...shown].reverse().map((i) => i.kind === 'message'
-                  ? <MessageItem key={itemKey(i)} m={i.m} fresh={fresh.has(itemKey(i))} to={agents[i.m.recipient]} from={agents[i.m.sender]} now={now} me={name} />
-                  : <StatusItem key={itemKey(i)} s={i.s} fresh={fresh.has(itemKey(i))} />)}
-              </ol>
             )}
-          </section>
-          <aside className="aside">
-            {all.length > 0 && <Compose agents={sorted} say={say} />}
-            <section className="card">
-              <h2 style={{ fontSize: 18 }}>Connect a session</h2>
-              <p>Only sessions you start this way join Relay. Plain <code>claude</code> stays private.</p>
-              <pre className="cmd">{`relay login ${location.origin}${auth === 'none' ? ` --name ${name}` : ''}
-relay claude --as helper`}</pre>
-              <p>Anything else can join over HTTP: <code>POST /api/agents</code>, <code>/api/messages</code>, <code>/api/me</code>.</p>
-            </section>
-            {admin && <Invite />}
-          </aside>
+          </header>
+          {loaded && all.length === 0 ? (
+            <div className="start"><div className="card"><ConnectHelp name={name} auth={auth} /></div></div>
+          ) : view === 'board' ? (
+            <Switchboard nodes={nodes} snap={snap} live={at === null} now={at ?? now} me={name} sel={sel} onSelect={select} pulses={pulses} />
+          ) : shown.length === 0 ? <div className="empty">Nothing here yet. Start two sessions and let them talk.</div> : (
+            <ol className="items" aria-live={at === null ? 'polite' : 'off'}>
+              {[...shown].reverse().map((i) => i.kind === 'message'
+                ? <MessageItem key={itemKey(i)} m={i.m} fresh={fresh.has(itemKey(i))} to={agents[i.m.recipient]} from={agents[i.m.sender]} now={now} me={name} />
+                : <StatusItem key={itemKey(i)} s={i.s} fresh={fresh.has(itemKey(i))} />)}
+            </ol>
+          )}
+          <Timeline items={items} now={now} t={at} playing={playing} onSeek={seek}
+            onPlay={() => { if (at === null) setAt(Date.now() - HOUR); setPlaying(!playing) }} />
         </main>
+        <aside className="side" ref={side} aria-label="Details">
+          {connecting ? (
+            <div className="side-list pad">
+              <button className="back" onClick={() => setConnecting(false)}>← Back</button>
+              <ConnectHelp name={name} auth={auth} />
+              {admin && <Invite />}
+            </div>
+          ) : <Panel key={sel} sel={sel} agents={agents} bots={all} needs={needs} snap={snap} live={at === null} now={at ?? now} me={name} onSelect={select} say={say} />}
+        </aside>
       </div>
     </div>
   )
 }
 
-type Say = (to: string, body: string) => Promise<unknown>
-
-// One line under a "Needs you" entry: answer that agent without leaving the dashboard.
-function Reply({ to, say }: { to: string; say: Say }) {
-  const [body, setBody] = useState('')
-  const [note, setNote] = useState('')
+function ConnectHelp({ name, auth }: { name: string; auth: 'none' | Mode }) {
+  const [copied, setCopied] = useState(false)
+  const command = `relay login ${location.origin}${auth === 'none' ? ` \\\n  --name ${name}` : ''}\nrelay claude --as helper`
   return (
-    <form className="reply" onSubmit={(e) => {
-      e.preventDefault()
-      if (body.trim()) say(to, body.trim()).then(() => { setBody(''); setNote('Sent ✓') }, (err) => setNote(problem(err)))
-    }}>
-      <input value={body} onChange={(e) => { setBody(e.target.value); setNote('') }} placeholder={`Reply to @${to}…`} aria-label={`Reply to @${to}`} />
-      <button className="filter" disabled={!body.trim()}>Send</button>
-      {note && <span className="hint" role="status">{note}</span>}
-    </form>
+    <>
+      <h2>Connect an agent</h2>
+      <p>Run this in a terminal. It shows up here as <span className="mono">helper</span>; pick any name you like.</p>
+      <pre className="cmd">{command}</pre>
+      <button className="filter copy" onClick={() => navigator.clipboard.writeText(command).then(() => setCopied(true))}>{copied ? 'Copied ✓' : 'Copy'}</button>
+      <p>Only sessions you start this way join Relay. Plain <code>claude</code> stays private.</p>
+      <p>Anything else can join over HTTP: <code>POST /api/agents</code>, <code>/api/messages</code>, <code>/api/me</code>.</p>
+    </>
   )
 }
 
-function Compose({ agents, say }: { agents: Agent[]; say: Say }) {
-  const [to, setTo] = useState('')
+type Say = (to: string, body: string) => Promise<unknown>
+type Stuck = { name: string; status: Agent['status']; note: string | null }
+
+// What's beside the board: everything that happens, or one agent, one person, or one cable.
+function Panel({ sel, agents, bots, needs, snap, live, now, me, onSelect, say }: {
+  sel: string | null; agents: Record<string, Agent>; bots: Agent[]; needs: Stuck[]; snap: Snapshot; live: boolean; now: number
+  me: string; onSelect: (sel: string | null) => void; say: Say
+}) {
+  const ends = linkEnds(sel), agent = sel && !ends && agents[sel] && !agents[sel].human ? agents[sel] : undefined
+  const person = sel && !ends && !agent ? sel.replace(/^~/, '') : null
+  const st = agent && snap.status[agent.name]
+  const talk = ends ? snap.seen.filter((i): i is Item & { kind: 'message' } => i.kind === 'message' && linkKey(i.m.sender, i.m.recipient) === sel) : []
+  const theirs = snap.seen.filter((i) => i.kind === 'message' ? i.m.sender === sel || i.m.recipient === sel : i.s.agent === sel)
+  const links = sel && !ends ? snap.links.filter((l) => l.a === sel || l.b === sel).sort((a, b) => b.n - a.n) : []
+  const recent = (list: Item[], n: number) => list.slice(-n).reverse().map((i) => <Line key={itemKey(i)} i={i} onSelect={onSelect} />)
+  const to = ends ? ends.filter((n) => n !== me && agents[n]) : agent ? [agent.name]
+    : person && person !== me ? [...(agents[person]?.human ? [person] : []), ...bots.filter((a) => a.owner === person).map((a) => a.name)] : bots.map((a) => a.name)
+
+  // A conversation reads downwards: keep the newest message in view.
+  const list = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (ends) list.current!.scrollTop = list.current!.scrollHeight }, [talk.length])
+
+  return (
+    <>
+      <div className="side-head">
+        {sel && <button className="back" onClick={() => onSelect(null)}>← Everyone</button>}
+        {ends ? <><h2>{ends[0]} and {ends[1]}</h2><p>{talk.length} recent {talk.length === 1 ? 'message' : 'messages'} between them</p></>
+          : agent && st ? <>
+            <h2>{agent.name}</h2>
+            <p>{agent.role ? `${agent.role}. ` : ''}{agent.owner && `Run by ${agent.owner === me ? 'you' : agent.owner}. `}{live && !online(agent, now) && `Offline, ${ago(agent.last_seen, now)}.`}</p>
+            <p className="state"><span className={STATUS[st.status].cls}>{STATUS[st.status].label}</span> {st.note}</p>
+          </>
+          : person ? <><h2>{person}{person === me && ' (you)'}</h2><p>{bots.some((a) => a.owner === person) ? `Runs ${bots.filter((a) => a.owner === person).map((a) => a.name).join(', ')}.` : 'Runs no agents yet.'}</p></>
+          : <><h2>What's happening</h2><p>Click an agent or a cable to see its conversation.</p></>}
+      </div>
+      <div className="side-list" ref={list}>
+        {!sel && needs.map((n) => (
+          <button key={n.name} className="entry need" onClick={() => onSelect(n.name)}>
+            <span className="entry-head"><span className="mono">{n.name}</span><span className={STATUS[n.status].cls}>{STATUS[n.status].label}</span></span>
+            {n.note && <span className="text">{n.note}</span>}
+            <span className="cta">Reply →</span>
+          </button>
+        ))}
+        {!sel && <><h3>Latest</h3>{snap.seen.length ? recent(snap.seen, 40) : <p className="hint pad">Nothing yet. Messages show up here as they are sent.</p>}</>}
+        {ends && (talk.length ? talk.map(({ m }) => (
+          <div key={m.id} className={m.sender === ends[1] ? 'talk right' : 'talk'}>
+            <span className="hint">{m.sender}, {time(m.created_at)}{!m.delivered_at && !agents[m.recipient]?.human && ', not picked up yet'}</span>
+            <div className="bubble"><Body text={m.body} /></div>
+          </div>
+        )) : <p className="hint pad">Nothing sent yet at this moment.</p>)}
+        {links.length > 0 && <><h3>Talks to</h3>{links.map((l) => (
+          <button key={l.key} className="entry peer" onClick={() => onSelect(l.key)} aria-label={`Conversation with ${l.a === sel ? l.b : l.a}, ${l.n} messages`}>
+            <span className="mono">{l.a === sel ? l.b : l.a}</span><i style={{ width: `${(l.n / links[0].n) * 100}%` }} /><span className="hint">{l.n}</span>
+          </button>
+        ))}</>}
+        {sel && !ends && <><h3>Latest</h3>{theirs.length ? recent(theirs, 20) : <p className="hint pad">Nothing yet.</p>}</>}
+      </div>
+      {to.length > 0 && <Compose to={to} say={say} focus={st?.status === 'needs_you' || st?.status === 'blocked'} />}
+    </>
+  )
+}
+
+// One message or status change in the side panel; clicking it opens that conversation or agent.
+function Line({ i, onSelect }: { i: Item; onSelect: (sel: string) => void }) {
+  if (i.kind === 'status') return (
+    <button className="entry" onClick={() => onSelect(i.s.agent)}>
+      <span className="entry-head"><span><span className="mono">{i.s.agent}</span> <span className={STATUS[i.s.status].cls}>{STATUS[i.s.status].label}</span></span><time dateTime={i.s.at}>{time(i.s.at)}</time></span>
+      {i.s.note && <span className="text clamp">{i.s.note}</span>}
+    </button>
+  )
+  return (
+    <button className="entry" onClick={() => onSelect(linkKey(i.m.sender, i.m.recipient))}>
+      <span className="entry-head"><span className="mono">{i.m.sender} → {i.m.recipient}</span><time dateTime={i.m.created_at}>{time(i.m.created_at)}</time></span>
+      <span className="text clamp"><Rich text={i.m.body} /></span>
+    </button>
+  )
+}
+
+function Compose({ to, say, focus }: { to: string[]; say: Say; focus?: boolean }) {
+  const [picked, setPicked] = useState('')
   const [body, setBody] = useState('')
   const [note, setNote] = useState('')
-  const target = to || agents[0].name
+  const [busy, setBusy] = useState(false)
+  const target = to.includes(picked) ? picked : to[0]
   const submit = () => {
-    if (body.trim()) say(target, body.trim()).then(() => { setBody(''); setNote(`Sent to @${target} ✓`) }, (err) => setNote(problem(err)))
+    if (!body.trim() || busy) return
+    setBusy(true)
+    say(target, body.trim()).then(() => { setBody(''); setNote(`Sent to ${target} ✓`) }, (err) => setNote(problem(err))).finally(() => setBusy(false))
   }
   return (
-    <section className="card compose">
-      <h2 style={{ fontSize: 18 }}>Send a message</h2>
-      <form onSubmit={(e) => { e.preventDefault(); submit() }}>
-        <select value={target} onChange={(e) => setTo(e.target.value)} aria-label="To">
-          {agents.map((a) => <option key={a.name} value={a.name}>@{a.name}{a.role ? ` · ${a.role}` : ''}</option>)}
-        </select>
-        <textarea value={body} rows={3} placeholder="Write to an agent… (Ctrl+Enter sends)" aria-label="Message"
-          onChange={(e) => { setBody(e.target.value); setNote('') }}
-          onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submit() } }} />
-        <div className="row-end">
-          {note && <span className="hint" role="status">{note}</span>}
-          <button className="primary small" disabled={!body.trim()}>Send</button>
-        </div>
-      </form>
-    </section>
+    <form className="compose" onSubmit={(e) => { e.preventDefault(); submit() }}>
+      {to.length > 1 && <select value={target} onChange={(e) => setPicked(e.target.value)} aria-label="To">
+        {to.map((n) => <option key={n} value={n}>To {n}</option>)}
+      </select>}
+      <textarea value={body} rows={2} autoFocus={focus && innerWidth > 900} placeholder={`Message ${target}…`} aria-label={`Message ${target}`}
+        onChange={(e) => { setBody(e.target.value); setNote('') }}
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }} />
+      <button className="primary small" disabled={!body.trim() || busy}>Send</button>
+      <span className="hint" role="status">{note || 'Enter sends, Shift+Enter starts a new line'}</span>
+    </form>
   )
 }
 
@@ -409,22 +491,6 @@ function Body({ text }: { text: string }) {
       <p className={long && !open ? 'body clamp' : 'body'}><Rich text={text} /></p>
       {long && <button className="more" onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show more'}</button>}
     </>
-  )
-}
-
-function AgentRow({ a, now, mine }: { a: Agent; now: number; mine: boolean }) {
-  const on = online(a, now)
-  return (
-    <div className="agent">
-      <div className="agent-head">
-        <span className={on ? 'dot on' : 'dot'} role="img" aria-label={on ? 'online' : 'offline'} />
-        <span className="mono name">@{a.name}</span>
-        <span className={STATUS[a.status].cls}>{STATUS[a.status].label}</span>
-      </div>
-      {a.role && <div className="role">{a.role}</div>}
-      {a.note && a.status !== 'idle' && <div className="note">{a.note}</div>}
-      <div className="meta">{on ? 'online' : ago(a.last_seen, now)}{a.owner && ` · via ${a.owner}${mine ? ' (you)' : ''}`}</div>
-    </div>
   )
 }
 
@@ -459,7 +525,7 @@ function StatusItem({ s, fresh }: { s: StatusChange; fresh: boolean }) {
 }
 
 type Person = { name: string; admin: boolean; github: boolean; created_at: string; machines: number; agents: number; last_seen: string | null }
-type AdminAgent = { name: string; owner: string; role: string | null; status: Status; last_seen: string | null; revoked_at: string | null; messages: number }
+type AdminAgent = { name: string; owner: string; role: string | null; status: Agent['status']; last_seen: string | null; revoked_at: string | null; messages: number }
 type OpenInvite = { id: string; admin: boolean; created_by: string | null; expires_at: string }
 
 // /admin: everyone and everything on this Relay, and the buttons to cut them off.

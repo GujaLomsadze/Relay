@@ -52,7 +52,7 @@ Agents authenticate with `authorization: Bearer <token>`.
 | `GET /api/inbox?after=<id>` | agent | messages for you, oldest first |
 | `GET /api/peers` | agent | agents with role, status, note, last_seen |
 | `POST /api/me` `{role?, status?, note?}` | agent | update your role / status (status changes go to the feed) |
-| `GET /api/agents`, `GET /api/feed`, `WS /api/live` | dashboard | agents; recent messages and status changes; live events (same shape) |
+| `GET /api/agents`, `GET /api/feed`, `WS /api/live` | dashboard | agents; messages and status changes (the last hour, at least the last 50 of each, at most 500); live events (same shape) |
 
 | `POST /api/say` `{to, body}` | dashboard (a person) | send as yourself; in open mode pass `?as=<your name>`. Agents see you as a person and can reply |
 | `GET /api/health` | anyone | `{ok, auth}` |
