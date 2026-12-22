@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { along, curve, layout, route, type Curve, type Place, type Point } from './layout.ts'
 import { isStuck, itemAt, linkEnds, linkKey, online, type Item, type Node, type Snapshot, type Status } from './model.ts'
 
-export type Pulse = { from: string; to: string; at: number; ms: number } // one message travelling along its cable
+export type Pulse = { from: string; to: string; at: number; ms: number; landed?: boolean } // one message on its way; ms is how long it takes
 
 export const STATUS: Record<Status, { label: string; cls: string }> = {
   idle: { label: 'idle', cls: 'chip' },
@@ -11,16 +11,12 @@ export const STATUS: Record<Status, { label: string; cls: string }> = {
   blocked: { label: 'blocked', cls: 'chip blocked' },
   done: { label: 'done', cls: 'chip done' },
 }
-const ICON: Record<Status | 'off', string> = {
-  idle: 'M12 9.5a2.5 2.5 0 1 0 .01 0', working: 'M8 8l-4 4 4 4M16 8l4 4-4 4', needs_you: 'M12 5v9M12 19v.01',
-  blocked: 'M7 7l10 10M17 7L7 17', done: 'M5 12.5l4.5 4.5L19 7.5', off: 'M7 12h10',
-}
-const Icon = ({ of }: { of: Status | 'off' }) => <svg viewBox="0 0 24 24" aria-hidden="true"><path d={ICON[of]} /></svg>
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
 
 // The camera: a board point p is drawn at p * k + (x, y).
 type Camera = { x: number; y: number; k: number }
 const MIN_ZOOM = 0.25, MAX_ZOOM = 2.5
+const COOL = 420, FADE = 1800 // how fast a wire cools after a message (ms), and when it is surely dark again
 const clampZoom = (k: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k))
 const zoomAt = (c: Camera, x: number, y: number, by: number): Camera => {
   const k = clampZoom(c.k * by), f = k / c.k
@@ -48,58 +44,47 @@ function paint(ctx: CanvasRenderingContext2D, v: Scene, pos: Record<string, Poin
   ctx.clearRect(0, 0, v.W, v.H)
   ctx.setTransform(d * cam.k, 0, 0, d * cam.k, d * cam.x, d * cam.y)
   ctx.lineCap = ctx.lineJoin = 'round'
-  // Each person's patch of the panel.
-  for (const group of new Set(v.nodes.map((n) => n.group))) {
-    const pts = v.nodes.filter((n) => n.group === group).map((n) => pos[n.id])
-    const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length, cy = pts.reduce((s, p) => s + p.y, 0) / pts.length
-    pts.sort((p, q) => Math.atan2(p.y - cy, p.x - cx) - Math.atan2(q.y - cy, q.x - cx))
-    ctx.beginPath()
-    for (const p of pts) ctx.lineTo(p.x, p.y + 10)
-    ctx.closePath()
-    ctx.fillStyle = ctx.strokeStyle = '#17181c'; ctx.lineWidth = 116; ctx.stroke(); ctx.fill()
+  // A barely visible thread from each person to the agents they run.
+  ctx.strokeStyle = '#1d1e22'; ctx.lineWidth = 1
+  for (const hub of v.nodes) if (hub.person) for (const n of v.nodes) if (n.group === hub.group && n !== hub) {
+    ctx.beginPath(); ctx.moveTo(pos[hub.id].x, pos[hub.id].y); ctx.lineTo(pos[n.id].x, pos[n.id].y); ctx.stroke()
   }
-  // Wires stay quiet and only glow for a minute or two after a message, so the live ones stand out.
-  // Selecting something leaves just its own wires; pointing at something lights them up.
-  const on = (key: string, a: string, b: string, f: string | null) => !!f && (key === f || a === f || b === f)
-  const order = [...v.snap.links].sort((a, b) => Number(on(a.key, a.a, a.b, v.hover ?? v.sel)) - Number(on(b.key, b.a, b.b, v.hover ?? v.sel)))
-  for (const l of order) {
+  // Wires are hairlines, a touch lighter for some minutes after a message. Selecting or pointing at something warms its own.
+  const on = (l: Snapshot['links'][number], f: string | null) => !!f && (l.key === f || l.a === f || l.b === f)
+  for (const l of v.snap.links) {
     const c = wire(v, pos, l.a, l.b)
     if (!c) continue
-    const lit = on(l.key, l.a, l.b, v.sel) || on(l.key, l.a, l.b, v.hover), faded = !!v.sel && !lit
-    const heat = lit ? 1 : Math.min(1, Math.exp(-(v.now - l.last) / 60_000)) * 0.75, w = 1.5 + Math.min(l.n, 9) * 0.3
+    const lit = on(l, v.sel) || on(l, v.hover), recent = Math.min(1, Math.exp(-(v.now - l.last) / 180_000)) * 34
     ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.bezierCurveTo(c[2], c[3], c[4], c[5], c[6], c[7])
-    if (!faded) { ctx.strokeStyle = '#0b0c0d'; ctx.lineWidth = w + 5; ctx.globalAlpha = 0.7; ctx.stroke() } // a gap where wires cross
-    ctx.strokeStyle = `rgb(${78 + heat * 148},${77 + heat * 26},${76 - heat * 33})`
-    ctx.lineWidth = lit ? w + 1 : w; ctx.globalAlpha = faded ? 0.18 : 1; ctx.stroke()
-    ctx.globalAlpha = 1
+    ctx.strokeStyle = lit ? 'rgb(196,122,84)' : `rgb(${50 + recent},${51 + recent},${55 + recent})`
+    ctx.lineWidth = (lit ? 1.4 : 1) + Math.min(l.n, 12) * 0.04
+    ctx.globalAlpha = v.sel && !lit ? 0.35 : 1; ctx.stroke()
   }
-  // Messages: light with a tail.
-  ctx.globalCompositeOperation = 'lighter'
+  ctx.globalAlpha = 1
+  // A message warms the wire as it passes, and the wire cools behind it like a lamp filament.
+  ctx.lineCap = 'butt'
   for (const p of pulses) {
     const c = wire(v, pos, p.from, p.to)
     if (!c) continue
-    const k = Math.min(1, Math.max(0, (ts - p.at) / p.ms)), head = k < 0.5 ? 2 * k * k : 1 - 2 * (1 - k) * (1 - k)
-    for (let i = 0; i < 20; i++) {
-      const u = head - i * 0.013
-      if (u <= 0.013) break
-      const a = along(c, u), b = along(c, u - 0.013), z = 1 - i / 20
+    for (let i = 0, S = 64; i < S; i++) {
+      const age = ts - p.at - ((i + 0.5) / S) * p.ms // since the message passed this bit of wire
+      const heat = age < 0 ? Math.max(0, 1 + age / 110) ** 2 : Math.exp(-age / COOL)
+      if (heat < 0.02) continue
+      const a = along(c, i / S), b = along(c, (i + 1) / S), white = Math.max(0, heat - 0.75) * 4
       ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y)
-      ctx.strokeStyle = `rgba(226,103,43,${z * 0.28})`; ctx.lineWidth = 17 * z; ctx.stroke()
-      ctx.strokeStyle = `rgba(255,196,160,${z * 0.9})`; ctx.lineWidth = 4.5 * z; ctx.stroke()
+      ctx.strokeStyle = `rgba(226,103,43,${heat * 0.1})`; ctx.lineWidth = 9; ctx.stroke()
+      ctx.strokeStyle = `rgba(255,${176 + white * 70},${128 + white * 110},${heat})`; ctx.lineWidth = 1 + heat * 0.8; ctx.stroke()
     }
-    const h = along(c, head)
-    ctx.fillStyle = '#fff4ea'; ctx.beginPath(); ctx.arc(h.x, h.y, 4.5, 0, 7); ctx.fill()
   }
-  ctx.globalCompositeOperation = 'source-over'
   // The wire you point at says whose it is, at the same size however far you zoomed.
   const link = v.snap.links.find((l) => l.key === (v.hover ?? v.sel)), c = link && wire(v, pos, link.a, link.b)
   if (link && c) {
     const m = along(c, 0.5), text = `${link.a} and ${link.b}: ${link.n} ${link.n === 1 ? 'message' : 'messages'}`
     ctx.setTransform(d, 0, 0, d, 0, 0)
-    ctx.font = '600 13px "Schibsted Grotesk", sans-serif'
+    ctx.font = '13px "Schibsted Grotesk", sans-serif'
     const w = ctx.measureText(text).width + 20, x = Math.max(w / 2 + 4, Math.min(v.W - w / 2 - 4, m.x * cam.k + cam.x)), y = m.y * cam.k + cam.y
-    ctx.fillStyle = '#EDEBE5'; ctx.beginPath(); ctx.roundRect(x - w / 2, y - 14, w, 28, 14); ctx.fill()
-    ctx.fillStyle = '#141413'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y + 1)
+    ctx.fillStyle = '#222327'; ctx.beginPath(); ctx.roundRect(x - w / 2, y - 14, w, 28, 14); ctx.fill()
+    ctx.fillStyle = '#EDEBE5'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y + 1)
   }
 }
 
@@ -159,16 +144,15 @@ export function Switchboard({ nodes, snap, live, ready, now, me, sel, look, onSe
   useEffect(() => {
     let raf: number
     const flash = (id: string) => els.current.get(id)?.firstElementChild
-      ?.animate([{ boxShadow: '0 0 0 0 #ffd9c4' }, { boxShadow: '0 0 0 20px #e2672b00' }], { duration: 600, easing: 'ease-out' })
+      ?.animate([{ backgroundColor: 'rgba(255,190,150,0.2)' }, { backgroundColor: 'rgba(255,190,150,0)' }], { duration: 1400, easing: 'ease-out' })
     const frame = (ts: number) => {
       raf = requestAnimationFrame(frame)
       const v = latest.current
       if (!v.W) return
       if (calm.matches) pulses.current = []
-      const landed = pulses.current.filter((p) => ts - p.at >= p.ms)
-      if (landed.length) {
-        pulses.current = pulses.current.filter((p) => ts - p.at < p.ms)
-        landed.forEach((p) => flash(p.to))
+      for (const p of pulses.current) if (!p.landed && ts - p.at >= p.ms) { p.landed = true; flash(p.to) }
+      if (pulses.current.some((p) => ts - p.at >= p.ms + FADE)) {
+        pulses.current = pulses.current.filter((p) => ts - p.at < p.ms + FADE)
         dirty.current = true
       }
       if (!dirty.current && !pulses.current.length) return
@@ -260,7 +244,8 @@ export function Switchboard({ nodes, snap, live, ready, now, me, sel, look, onSe
     return key
   }
   const ends = linkEnds(sel)
-  const touches = (id: string) => !sel || sel === id || (ends ? ends.includes(id) : snap.links.some((l) => l.key === linkKey(id, sel)))
+  const theirs = new Set(nodes.filter((n) => n.person && n.id === sel).map((n) => n.group)) // a person's own agents stay lit with them
+  const touches = (id: string, group: string) => !sel || sel === id || theirs.has(group) || (ends ? ends.includes(id) : snap.links.some((l) => l.key === linkKey(id, sel)))
 
   return (
     <div className={linkEnds(hover) ? 'stage point' : 'stage'} ref={stage} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
@@ -272,10 +257,10 @@ export function Switchboard({ nodes, snap, live, ready, now, me, sel, look, onSe
           const st = snap.status[n.id] ?? { status: 'idle', note: null }
           const off = live && !n.person && !online(n.agent, now), waiting = !n.person && !(live && !off) ? snap.waiting[n.id] ?? 0 : 0
           const answered = !off && !!snap.answered[n.id]
-          const word = n.person ? '' : off ? 'offline' : answered ? 'answered, waiting for it' : st.status === 'idle' || !st.note ? STATUS[st.status].label : st.note
+          const word = n.person ? '' : off ? 'offline' : answered ? 'answered' : st.status === 'idle' || !st.note ? STATUS[st.status].label : st.note
           return (
             <button key={n.id} type="button" ref={(el) => { if (el) els.current.set(n.id, el); else els.current.delete(n.id) }}
-              className={['node', n.person ? 'person' : off ? 'off' : st.status, answered && 'answered', sel === n.id && 'sel', !touches(n.id) && 'dim'].filter(Boolean).join(' ')}
+              className={['node', n.person ? 'person' : off ? 'off' : st.status, answered && 'answered', sel === n.id && 'sel', !touches(n.id, n.group) && 'dim'].filter(Boolean).join(' ')}
               aria-pressed={sel === n.id} title={word || undefined}
               aria-label={n.person ? `${n.label}, person` : `${n.label}, ${off ? 'offline' : STATUS[st.status].label}${st.note && !off ? `: ${st.note}` : ''}${answered ? ', answered' : ''}${waiting ? `, ${waiting} waiting` : ''}`}
               onClick={() => onSelect(sel === n.id ? null : n.id)}
@@ -284,9 +269,8 @@ export function Switchboard({ nodes, snap, live, ready, now, me, sel, look, onSe
                 if (e.currentTarget.matches(':focus-visible') && (X < 40 || Y < 40 || X > size.W - 40 || Y > size.H - 60)) { setMoved(true); glide({ k, x: size.W / 2 - p.x * k, y: size.H / 2 - p.y * k }) }
               }}
               onPointerEnter={(e) => e.pointerType !== 'touch' && !fingers.current.size && setHover(n.id)} onPointerLeave={() => setHover(null)}>
-              <span className="jack">{n.person ? n.label[0].toUpperCase() : <Icon of={off ? 'off' : st.status} />}</span>
-              {waiting > 0 && <span className="wait">{waiting} waiting</span>}
-              <span className="lab"><span className="mono">{n.label}{n.person && n.label === me ? ' (you)' : ''}</span>{word && <span className="note">{word}</span>}</span>
+              <span className="dot" />
+              <span className="lab"><span className="name">{n.person && n.label === me ? 'you' : n.label}</span>{waiting > 0 && <span className="wait">{waiting} waiting</span>}{word && <span className="note">{word}</span>}</span>
             </button>
           )
         })}
@@ -302,19 +286,9 @@ export function Switchboard({ nodes, snap, live, ready, now, me, sel, look, onSe
   )
 }
 
-export function LampKey() {
-  return (
-    <ul className="key" aria-label="What the lamps mean">
-      {(['needs_you', 'blocked', 'working', 'done', 'idle', 'off'] as const).map((s) => (
-        <li key={s} className={s}><Icon of={s} />{s === 'off' ? 'offline' : STATUS[s].label}</li>
-      ))}
-    </ul>
-  )
-}
-
-// The last hour as bars. Drag to look back, or play it; t = null is live.
-export function Timeline({ items, now, t, playing, onSeek, onPlay }: {
-  items: Item[]; now: number; t: number | null; playing: boolean; onSeek: (t: number | null) => void; onPlay: () => void
+// The last hour as bars, open while you look back. Drag, or let it play; t = null is live.
+export function Timeline({ items, now, t, playing, onSeek, onPlay, onClose }: {
+  items: Item[]; now: number; t: number | null; playing: boolean; onSeek: (t: number | null) => void; onPlay: () => void; onClose: () => void
 }) {
   const bins = useMemo(() => {
     const list = Array.from({ length: 60 }, () => ({ n: 0, stuck: false }))
@@ -330,7 +304,7 @@ export function Timeline({ items, now, t, playing, onSeek, onPlay }: {
   const clock = new Date(t ?? now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
   return (
     <section className="time" aria-label="Last hour">
-      <button type="button" className="filter" onClick={onPlay} disabled={!items.length}>{playing ? 'Pause' : t === null ? '▶ Replay last hour' : '▶ Play'}</button>
+      <button type="button" className="filter" onClick={onPlay} disabled={!items.length}>{playing ? 'Pause' : 'Play'}</button>
       <div className="track">
         <div className="bars" aria-hidden="true">
           {bins.map((b, i) => <i key={i} className={[b.stuck && 'stuck', (59 - i) * 60 < ago - 30 ? 'ahead' : ''].filter(Boolean).join(' ')} style={{ height: `${Math.sqrt(b.n / max) * 100}%` }} />)}
@@ -339,7 +313,7 @@ export function Timeline({ items, now, t, playing, onSeek, onPlay }: {
           onChange={(e) => { const s = 3600 - Number(e.target.value); onSeek(s < 10 ? null : Date.now() - s * 1000) }} />
       </div>
       <span className="mono clock">{clock}</span>
-      <button type="button" className={t === null ? 'filter islive' : 'primary small'} onClick={() => onSeek(null)} disabled={t === null}>{t === null ? '● Live' : 'Back to live'}</button>
+      <button type="button" className="filter" onClick={onClose}>{t === null ? 'Close' : 'Back to live'}</button>
     </section>
   )
 }

@@ -61,16 +61,16 @@ test('layout: everything on the board, nothing on top of anything else, the same
     const { pos, w, h } = layout(nodes, wires, aspect), pts = Object.values(pos), where = `${sizes} at ${aspect}`
     assert.equal(pts.length, nodes.length)
     for (const p of pts) assert.ok(p.x >= 75 && p.x <= w - 75 && p.y >= 30 && p.y <= h - 70, `${where}: outside`)
-    pts.forEach((p, i) => pts.slice(i + 1).forEach((q) => assert.ok(Math.abs(p.x - q.x) >= 100 || Math.abs(p.y - q.y) >= 74, `${where}: overlap ${JSON.stringify([p, q])}`)))
+    pts.forEach((p, i) => pts.slice(i + 1).forEach((q) => assert.ok(Math.abs(p.x - q.x) >= 100 || Math.abs(p.y - q.y) >= 56, `${where}: overlap ${JSON.stringify([p, q])}`)))
     assert.deepEqual(layout([...nodes].reverse(), [...wires].reverse(), aspect).pos, pos, `${where}: not repeatable`)
   }
 })
 
-test('layout untangles wires, and wires bend around lamps in their way', () => {
+test('layout untangles wires, and wires bend around agents in their way', () => {
   // A chain that hops across the ring in name order: drawn as named it crosses itself, reseated it needn't.
   const nodes = crowd([6]), hops = ['g0-0', 'g0-3', 'g0-1', 'g0-4', 'g0-2', 'g0-5']
   const wires = hops.slice(1).map((n, i) => wire(hops[i], n))
   assert.equal(crossings(layout(nodes, wires, 1.5).pos, wires), 0)
   assert.equal(Math.abs(route('a', 'b', { a: { x: 0, y: 0 }, b: { x: 400, y: 0 } })), 0.07)
-  assert.ok(Math.abs(route('a', 'b', { a: { x: 0, y: 0 }, b: { x: 400, y: 0 }, c: { x: 200, y: 0 } })) > 0.07)
+  assert.ok(Math.abs(route('a', 'b', { a: { x: 0, y: 0 }, b: { x: 200, y: 0 }, c: { x: 100, y: 0 } })) > 0.07)
 })

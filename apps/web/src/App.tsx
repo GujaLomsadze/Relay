@@ -2,7 +2,7 @@ import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { HOUR, buildNodes, isStuck, itemAt, itemKey, linkEnds, linkKey, merge, online, snapshot, toItem, type Agent, type FeedEvent, type Item, type Message, type Snapshot, type StatusChange } from './model.ts'
-import { LampKey, STATUS, Switchboard, Timeline, type Pulse } from './Switchboard.tsx'
+import { STATUS, Switchboard, Timeline, type Pulse } from './Switchboard.tsx'
 
 type Filter = 'all' | 'messages' | 'status'
 type User = { name: string; admin: boolean }
@@ -206,11 +206,12 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
   const [filter, setFilter] = useState<Filter>('all')
   const [now, setNow] = useState(Date.now())
   const [view, setView] = useState<'board' | 'feed'>(() => (localStorage.getItem('relay.view') === 'feed' ? 'feed' : 'board'))
-  const [sel, setSel] = useState<string | null>(null) // a node id or a cable (linkKey)
+  const [sel, setSel] = useState<string | null>(null) // a node id or a wire (linkKey)
   const [connecting, setConnecting] = useState(false) // the side panel shows how to connect an agent
   const [showAll, setShowAll] = useState(false)
   const [at, setAt] = useState<number | null>(null) // null = live, else the moment being looked at
   const [playing, setPlaying] = useState(false)
+  const [rewind, setRewind] = useState(false) // the timeline is open
   const pulses = useRef<Pulse[]>([])
   const live = useRef(true)
   live.current = at === null
@@ -244,7 +245,7 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
           setItems((list) => merge(list, [item]))
           setFresh((f) => new Set(f).add(itemKey(item)))
           // A hidden tab draws nothing: don't let light pile up for when it comes back.
-          if (item.kind === 'message' && live.current && !document.hidden) pulses.current.push({ from: item.m.sender, to: item.m.recipient, at: performance.now(), ms: 1500 })
+          if (item.kind === 'message' && live.current && !document.hidden) pulses.current.push({ from: item.m.sender, to: item.m.recipient, at: performance.now(), ms: 1000 })
         }
       }
     }
@@ -258,7 +259,7 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
     const timer = setTimeout(() => {
       const next = at + 100 * REPLAY_SPEED
       for (const i of items) if (i.kind === 'message' && itemAt(i) > at && itemAt(i) <= next) {
-        pulses.current.push({ from: i.m.sender, to: i.m.recipient, at: performance.now(), ms: 750 })
+        pulses.current.push({ from: i.m.sender, to: i.m.recipient, at: performance.now(), ms: 600 })
       }
       if (next >= Date.now()) { setPlaying(false); setAt(null) } else setAt(next)
     }, 100)
@@ -292,21 +293,18 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
 
   return (
     <div className="shell">
-      {auth === 'none' && (
-        <div className="banner" role="status"><b>Open mode</b> — anyone on this network can join with any name.</div>
-      )}
       <div className="top">
         <Logo /><span className="brand">relay</span>
         <div className="seg" role="group" aria-label="View">
           <button aria-pressed={view === 'board'} onClick={() => show('board')}>Switchboard</button>
           <button aria-pressed={view === 'feed'} onClick={() => show('feed')}>Feed</button>
         </div>
-        <button className="filter" aria-pressed={connecting} onClick={() => { setConnecting(!connecting); if (!connecting && innerWidth <= 900) requestAnimationFrame(() => side.current?.scrollIntoView()) }}>+ Connect an agent</button>
+        <button className="link-btn" aria-pressed={connecting} onClick={() => { setConnecting(!connecting); if (!connecting && innerWidth <= 900) requestAnimationFrame(() => side.current?.scrollIntoView()) }}>Connect an agent</button>
+        {auth === 'none' && <span className="open-mode" role="status">Open mode: anyone on this network can join</span>}
         <div className="me">
           {needs.length > 0 && <button className="primary small" onClick={() => select(needs[0].name)}>
             {needs.length} {needs.length === 1 ? 'needs' : 'need'} you
           </button>}
-          <span className="avatar" aria-hidden="true">{name[0].toUpperCase()}</span>
           <span className="who">{name}</span>
           {admin && <a className="link-btn" href="/admin">Admin</a>}
           <button className="link-btn" onClick={onLeave}>{auth === 'none' ? 'Leave' : 'Sign out'}</button>
@@ -316,20 +314,21 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
       <div className="layout">
         <main className="main">
           <header className="main-head">
-            <h1>{view === 'board' ? 'Switchboard' : 'Feed'}</h1>
+            <h1 className="sr">{view === 'board' ? 'Switchboard' : 'Feed'}</h1>
             {at !== null ? <span className="live past">looking back</span>
               : <span className={connected ? 'live' : 'live off'}>{connected ? '● live' : '○ reconnecting'}</span>}
-            <span className="hint">{all.filter((a) => online(a, now)).length} of {all.length} agents online</span>
+            <span className="hint">{all.filter((a) => online(a, now)).length} of {all.length} online</span>
             {(hidden > 0 || showAll) && view === 'board' && <button className="link-btn" title="Agents nobody has seen for a day" onClick={() => setShowAll(!showAll)}>{showAll ? 'Hide inactive' : `Show ${hidden} inactive`}</button>}
-            {view === 'board' ? <LampKey /> : (
-              <div className="filters" role="group" aria-label="Show">
+            <div className="filters">
+              {view === 'feed' && <div role="group" aria-label="Show">
                 {(['all', 'messages', 'status'] as Filter[]).map((f) => (
                   <button key={f} className={filter === f ? 'filter on' : 'filter'} aria-pressed={filter === f} onClick={() => setFilter(f)}>
                     {f === 'all' ? 'All' : f === 'messages' ? 'Messages' : 'Status'}
                   </button>
                 ))}
-              </div>
-            )}
+              </div>}
+              {!rewind && items.length > 0 && <button className="link-btn" onClick={() => { setRewind(true); setAt(Date.now() - HOUR); setPlaying(true) }}>Replay last hour</button>}
+            </div>
           </header>
           {loaded && all.length === 0 ? (
             <div className="start"><div className="card"><ConnectHelp name={name} auth={auth} /></div></div>
@@ -342,8 +341,8 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
                 : <StatusItem key={itemKey(i)} s={i.s} fresh={fresh.has(itemKey(i))} />)}
             </ol>
           )}
-          <Timeline items={items} now={now} t={at} playing={playing} onSeek={seek}
-            onPlay={() => { if (at === null) setAt(Date.now() - HOUR); setPlaying(!playing) }} />
+          {rewind && <Timeline items={items} now={now} t={at} playing={playing} onSeek={seek} onClose={() => { seek(null); setRewind(false) }}
+            onPlay={() => { if (at === null) setAt(Date.now() - HOUR); setPlaying(!playing) }} />}
         </main>
         <aside className="side" ref={side} aria-label="Details">
           {connecting ? (
@@ -377,7 +376,7 @@ function ConnectHelp({ name, auth }: { name: string; auth: 'none' | Mode }) {
 type Say = (to: string, body: string) => Promise<unknown>
 type Stuck = { name: string; status: Agent['status']; note: string | null; since: number }
 
-// What's beside the board: everything that happens, or one agent, one person, or one cable.
+// What's beside the board: everything that happens, or one agent, one person, or one wire.
 function Panel({ sel, agents, bots, needs, snap, live, now, me, onSelect, say }: {
   sel: string | null; agents: Record<string, Agent>; bots: Agent[]; needs: Stuck[]; snap: Snapshot; live: boolean; now: number
   me: string; onSelect: (sel: string | null) => void; say: Say
@@ -408,7 +407,7 @@ function Panel({ sel, agents, bots, needs, snap, live, now, me, onSelect, say }:
             {!stuck && <p className="state"><span className={STATUS[st.status].cls}>{STATUS[st.status].label}</span> {st.note}</p>}
           </>
           : person ? <><h2>{person}{person === me && ' (you)'}</h2><p>{bots.some((a) => a.owner === person) ? `Runs ${bots.filter((a) => a.owner === person).map((a) => a.name).join(', ')}.` : 'Runs no agents yet.'}</p></>
-          : <><h2>What's happening</h2><p>Click an agent or a cable to see its conversation.</p></>}
+          : <><h2>What's happening</h2><p>Click an agent to read or write, or a wire to see what was said.</p></>}
       </div>
       {stuck && <Question stuck={stuck} answer={snap.answered[stuck.name]} needs={needs} now={now} me={me} onSelect={onSelect} say={say} />}
       <div className="side-list" ref={list}>
@@ -434,7 +433,7 @@ function Panel({ sel, agents, bots, needs, snap, live, now, me, onSelect, say }:
           </button>
         ))}</>}
       </div>
-      {to.length > 0 && !stuck && <Compose to={to} say={say} />}
+      {sel && to.length > 0 && !stuck && <Compose to={to} say={say} />}
     </>
   )
 }
@@ -499,7 +498,7 @@ function Compose({ to, say, focus, answering }: { to: string[]; say: Say; focus?
         onChange={(e) => { setBody(e.target.value); setNote('') }}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }} />
       <button className="primary small" disabled={!body.trim() || busy}>Send</button>
-      <span className="hint" role="status">{note || 'Enter sends, Shift+Enter starts a new line'}</span>
+      <span className={note ? 'hint' : 'hint tip'} role="status">{note || 'Enter sends, Shift+Enter starts a new line'}</span>
     </form>
   )
 }

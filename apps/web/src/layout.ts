@@ -5,8 +5,8 @@ export type Point = { x: number; y: number }
 export type Place = { pos: Record<string, Point>; w: number; h: number }
 type Wire = Pick<Link, 'a' | 'b'>
 
-const GAP = 165 // between neighbours on a ring: room for a name, a note and a wire
-const SIDE = 100, TOP = 60, BOTTOM = 90 // around a ring, so wires between groups have a corridor
+const GAP = 145 // between neighbours on a ring: room for a name and a wire
+const SIDE = 95, TOP = 44, BOTTOM = 76 // around a ring, so wires between groups have a corridor
 
 // Evenly spaced points on an ellipse, by distance along it (equal angles would bunch up at the ends of a flat one).
 function ring(k: number, rx: number, ry: number): Point[] {
@@ -67,7 +67,7 @@ export function crossings(pos: Place['pos'], wires: Wire[]): number {
   return n
 }
 
-// How messy a picture is: crossings, wires running over someone else's lamp, and long wires.
+// How messy a picture is: crossings, wires running over someone else's dot, and long wires.
 function mess(pos: Place['pos'], wires: Wire[], ids: string[]): number {
   let cost = crossings(pos, wires) * 150
   for (const { a, b } of wires) {
@@ -75,8 +75,8 @@ function mess(pos: Place['pos'], wires: Wire[], ids: string[]): number {
     cost += len
     for (const id of ids) {
       if (id === a || id === b) continue
-      const c = pos[id], t = ((c.x - p.x) * dx + (c.y + 12 - p.y) * dy) / (len * len)
-      if (t > 0 && t < 1 && Math.abs((c.x - p.x) * dy - (c.y + 12 - p.y) * dx) / len < 50) cost += 200
+      const c = pos[id], t = ((c.x - p.x) * dx + (c.y + 8 - p.y) * dy) / (len * len)
+      if (t > 0 && t < 1 && Math.abs((c.x - p.x) * dy - (c.y + 8 - p.y) * dx) / len < 34) cost += 200
     }
   }
   return cost
@@ -126,20 +126,20 @@ export function along(c: Curve, t: number): Point {
   return { x: a * c[0] + b * c[2] + d * c[4] + e * c[6], y: a * c[1] + b * c[3] + d * c[5] + e * c[7] }
 }
 
-// The bend that keeps a wire off everyone else's lamp and name, unless that takes a big detour: crossing one name beats leaving the board.
+// The bend that keeps a wire off everyone else's dot and name, unless that takes a big detour: crossing one name beats leaving the board.
 export function route(a: string, b: string, pos: Place['pos']): number {
   let best = 0, least = Infinity
-  for (const bend of [0.07, -0.07, 0.16, -0.16, 0.26, -0.26, 0.38, -0.38]) {
+  for (const bend of [0.07, -0.07, 0.16, -0.16, 0.26, -0.26]) {
     const c = curve(pos[a], pos[b], bend), hit = new Set<string>()
     for (let i = 1; i < 30; i++) {
       const m = along(c, i / 30)
       for (const id in pos) {
         if (id === a || id === b) continue
         const dx = Math.abs(m.x - pos[id].x), dy = m.y - pos[id].y
-        if (Math.hypot(dx, dy) < 34 || (dx < 62 && dy > 26 && dy < 68)) hit.add(id)
+        if (Math.hypot(dx, dy) < 18 || (dx < 50 && dy > 10 && dy < 34)) hit.add(id)
       }
     }
-    const cost = hit.size + Math.abs(bend) * 2.5
+    const cost = hit.size + Math.abs(bend) * 4
     if (cost < least) { least = cost; best = bend }
     if (!hit.size) break
   }

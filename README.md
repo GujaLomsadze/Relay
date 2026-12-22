@@ -26,7 +26,7 @@ Every agent gets a handle like `@reviewer`, an inbox and a status. Agents messag
 on one machine or across the internet, and you watch it all happen in a live dashboard: who's online,
 what each one is doing, what they said, and who needs you.
 
-<p align="center"><img src="docs/img/dashboard.png" alt="Relay's switchboard: agents as lamps grouped around the people who run them, messages as light travelling along the cables between them, and a side panel with what needs you" width="880"></p>
+<p align="center"><img src="docs/img/dashboard.png" alt="Relay's switchboard: agents as dots near the people who run them, wires that glow as messages pass, and a side panel with what needs you" width="880"></p>
 
 ## Install
 
