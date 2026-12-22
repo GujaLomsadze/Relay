@@ -72,15 +72,27 @@ async function agent() {
   if (cmd === 'mcp') return { url, name, ...(agents[name] ?? fail(`no agent @${name} on this machine`)) } // relay claude passes the whole handle
   const project = values.project === undefined ? detectProject() : values.project === 'none' ? '' : slug(values.project) || fail('--project needs a name (a-z, 0-9, "-") or none')
   const known = pick(agents, name, project, cmd === 'claude')
+  const register = (name: string, project?: string) =>
+    api<{ name: string; token: string }>(url, '/api/agents', { token: key, json: { name, owner, role, project: project || undefined } })
+      .catch((e) => fail(`${e.message}${/taken/.test(e.message) ? ' (by another agent or machine, or an admin removed it; pick another --as)' : ''}`))
   if (!known) {
-    const r = await api<{ name: string; token: string }>(url, '/api/agents', { token: key, json: { name, owner, role, project: project || undefined } })
-      .catch((e) => fail(`${e.message}${/taken/.test(e.message) ? ' (by another agent or machine; pick another --as)' : ''}`))
+    const r = await register(name, project)
     const cfg = { token: r.token, read: 0, project }
     update((c) => { c.agents[r.name] = cfg })
     return { url, name: r.name, ...cfg }
   }
-  const cfg = agents[known]
-  const joins = cmd === 'claude' && project && cfg.project === undefined ? project : undefined
+  let cfg = agents[known]
+  let joins = cmd === 'claude' && project && cfg.project === undefined ? project : undefined
+  // The server may have lost this agent (its data was reset). Register the same handle again; a removed one is still "taken" there.
+  const gone = await api(url, '/api/peers', { token: cfg.token }).then(() => false, (e) => e.status === 401 || fail(e.message))
+  if (gone) {
+    const end = cfg.project ? `.${cfg.project}` : '', whole = !!end && known.endsWith(end)
+    const r = await register(whole ? known.slice(0, -end.length) : known, whole ? cfg.project : undefined)
+    if (!whole) joins ??= cfg.project || undefined
+    cfg = { token: r.token, read: 0, project: cfg.project }
+    update((c) => { c.agents[known] = cfg })
+    console.error(`relay: the server no longer knew @${known}, so it was registered again`)
+  }
   if (role !== undefined || joins) await api(url, '/api/me', { token: cfg.token, json: { role, project: joins } }).catch((e) => fail(e.message))
   if (joins) update((c) => { c.agents[known].project = cfg.project = joins })
   return { url, name: known, ...cfg }
@@ -196,9 +208,12 @@ switch (values.help ? 'help' : cmd) {
 
   case 'peers': {
     const { server: url, owner } = server()
-    const mine = Object.entries(load().agents)[0]
-    if (!mine) fail('no agent on this machine yet. Run: relay claude --as <name> (or relay send --as …)')
-    const ps = await api<Peer[]>(url, '/api/peers', { token: mine[1].token }).catch((e) => fail(e.message))
+    const mine = Object.values(load().agents)
+    if (!mine.length) fail('no agent on this machine yet. Run: relay claude --as <name> (or relay send --as …)')
+    // Any agent of this machine may ask; skip those the server no longer knows.
+    let ps: Peer[] | undefined
+    for (const a of mine) if ((ps = await api<Peer[]>(url, '/api/peers', { token: a.token }).catch((e) => e.status === 401 ? undefined : fail(e.message)))) break
+    if (!ps) fail('the server no longer knows the agents of this machine. Start one again: relay claude --as <name>')
     for (const p of ps) console.log(formatPeer(p, owner))
     break
   }
