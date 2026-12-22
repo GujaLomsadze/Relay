@@ -27,6 +27,7 @@ they become buttons on the dashboard, and the pick reaches you as a message), "b
   })
   const call = <T,>(path: string, json?: unknown) => api<T>(o.server, path, { token: o.token, json })
 
+  // Only what was never delivered is pushed, so a restarted session doesn't get old requests again as if they were new.
   // Two cursors: "read" = what Claude has seen via the inbox tool (persisted), "pushed" = what we've sent
   // as channel events. Pushes don't advance "read": if channels are off, the event is silently dropped,
   // and the message must still show up in inbox.
@@ -73,7 +74,7 @@ they become buttons on the dashboard, and the pick reaches you as a message), "b
 
   // Push anything new as channel events.
   async function poll() {
-    const ms = await call<Message[]>(`/api/inbox?after=${pushed}`)
+    const ms = await call<Message[]>(`/api/inbox?after=${pushed}&new=1`)
     for (const m of ms) {
       await mcp.server.notification({
         method: 'notifications/claude/channel',

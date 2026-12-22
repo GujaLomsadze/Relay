@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { crossings, layout, route } from '../src/layout.ts'
+import { along, crossings, curve, layout, route } from '../src/layout.ts'
 import { buildNodes, linkEnds, linkKey, merge, scope, snapshot, tints, type Agent, type Item } from '../src/model.ts'
 
 const now = Date.parse('2026-12-22T12:00:00Z')
@@ -72,6 +72,8 @@ test('layout untangles wires, and wires bend around agents in their way', () => 
   const wires = hops.slice(1).map((n, i) => wire(hops[i], n))
   assert.equal(crossings(layout(nodes, wires, 1.5).pos, wires), 0)
   assert.equal(Math.abs(route('a', 'b', { a: { x: 0, y: 0 }, b: { x: 400, y: 0 } })), 0.07)
+  const row = { a: { x: 0, y: 0 }, b: { x: 900, y: 0 }, c: { x: 450, y: -20 }, d: { x: 450, y: 60 } }, bend = route('a', 'b', row)
+  for (let i = 0; i <= 20; i++) assert.ok(along(curve(row.a, row.b, bend), i / 20).y > -61, 'a wire stays on the board')
   assert.ok(Math.abs(route('a', 'b', { a: { x: 0, y: 0 }, b: { x: 200, y: 0 }, c: { x: 100, y: 0 } })) > 0.07)
 })
 

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { api, formatMessage, formatPeer, type Message, type Peer } from './api.ts'
-import { configPath, load, update } from './config.ts'
+import { configPath, load, logIn, serverUrl, update } from './config.ts'
 import { createRelayMcp } from './mcp.ts'
 import { detectProject, pick, slug } from './project.ts'
 
@@ -92,12 +92,15 @@ switch (values.help ? 'help' : cmd) {
     const entry = fileURLToPath(new URL('../../../apps/server/src/index.ts', import.meta.url))
     const env = { DATABASE_URL: join(dirname(configPath()), 'data'), ...process.env }
     const child = spawn(process.execPath, [entry], { stdio: 'inherit', env })
+    for (const sig of ['SIGTERM', 'SIGHUP'] as const) process.on(sig, () => child.kill('SIGTERM'))
+    process.on('SIGINT', () => {}) // Ctrl-C reaches the server itself; wait for it to close its database
     child.on('exit', (code) => process.exit(code ?? 0))
     break
   }
 
   case 'login': {
-    const url = args[0] ?? fail('usage: relay login <url>')
+    const typed = args[0] ?? fail('usage: relay login <url>')
+    const url = URL.canParse(/^https?:/i.test(typed) ? typed : `https://${typed}`) ? serverUrl(typed) : fail(`not a URL: ${typed}`)
     const health = await api(url, '/api/health').catch((e) => fail(`cannot reach ${url}: ${e.message}`))
     if (health.auth !== 'none') {
       // This Relay has sign-in: the person approves this machine in the browser, the machine gets a key.
@@ -107,12 +110,7 @@ switch (values.help ? 'help' : cmd) {
         await new Promise((r) => setTimeout(r, 2000))
         const t = await api(url, '/api/device/token', { json: { secret: d.secret } }).catch((e) => fail(e.message))
         if (t.pending) continue
-        update((c) => {
-          if (c.server !== url || c.owner !== t.user) c.agents = {} // tokens belong to one server and person
-          c.server = url
-          c.owner = t.user
-          c.key = t.key
-        })
+        update((c) => logIn(c, url, t.user, t.key))
         console.log(`✓ logged in to ${url} as @${t.user}`)
         process.exit(0)
       }
@@ -124,12 +122,7 @@ switch (values.help ? 'help' : cmd) {
       rl.close()
     }
     if (!SLUG.test(name)) fail('name must be a-z, 0-9 or -')
-    update((c) => {
-      if (c.server !== url) c.agents = {} // tokens belong to one server
-      c.server = url
-      c.owner = name
-      delete c.key
-    })
+    update((c) => logIn(c, url, name))
     console.log(`✓ logged in to ${url} as @${name} (auth: ${health.auth})`)
     break
   }

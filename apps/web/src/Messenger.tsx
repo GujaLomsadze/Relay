@@ -109,7 +109,7 @@ function Chat({ sel, ends, needs, snap, live, now, onSelect, say }: Props & { en
           : <div className="id"><span className="duo"><Avatar id={ends[0]} /><Avatar id={ends[1]} /></span><div><h2>{label(ends[0])} and {label(ends[1])}</h2>
             <p>{whose(ends[0]) === whose(ends[1]) && owner(ends[0]) ? `Both ${whose(ends[0])}s` : ends.map(whose).join(' and ')}</p></div></div>}
         {st && !stuck && (st.note || st.status !== 'idle') && st.status !== 'working' && <p className="state">{STATUS[st.status].label}{st.note && `: ${st.note}`}</p>}
-        {also.length > 0 && <p className="also">Also talking to {also.map((l) => <button key={l.key} onClick={() => onSelect(l.key)}>{label(l.a === other ? l.b : l.a)}</button>)}</p>}
+        {also.length > 0 && <p className="also">Also talking to {also.slice(0, 6).map((l) => <button key={l.key} onClick={() => onSelect(l.key)}>{label(l.a === other ? l.b : l.a)}</button>)}{also.length > 6 && `and ${also.length - 6} more`}</p>}
       </div>
       <div className="side-list chat" ref={list} onScroll={(e) => { const b = e.currentTarget; low.current = b.scrollHeight - b.scrollTop - b.clientHeight < 60 }}>
         {!talk.length && <p className="hint quiet">{live ? `No recent messages ${dm ? `with ${label(other)}` : 'between them'}.` : 'Nothing sent yet at this moment.'}</p>}

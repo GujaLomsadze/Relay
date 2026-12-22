@@ -129,19 +129,23 @@ export function along(c: Curve, t: number): Point {
 // The bend that keeps a wire off everyone else's dot and name, unless that takes a big detour: crossing one name beats leaving the board.
 export function route(a: string, b: string, pos: Place['pos'], rings: Place['rings'] = {}): number {
   let best = 0, least = Infinity
-  for (const bend of [0.07, -0.07, 0.16, -0.16, 0.26, -0.26, 0.4, -0.4]) {
+  const all = Object.values(pos), top = Math.min(...all.map((p) => p.y)) - 40, bottom = Math.max(...all.map((p) => p.y)) + 70
+  const short = Math.hypot(pos[a].x - pos[b].x, pos[a].y - pos[b].y) < 320 // a wide bow on a long wire leaves the board
+  for (const bend of [0.07, -0.07, 0.16, -0.16, 0.26, -0.26, ...(short ? [0.4, -0.4] : [])]) {
     const c = curve(pos[a], pos[b], bend), hit = new Set<string>()
+    let out = false
     for (let i = 1; i < 30; i++) {
       const m = along(c, i / 30)
+      if (m.y < top || m.y > bottom) out = true
       for (const id in pos) {
         if (id === a || id === b) continue
         const dx = Math.abs(m.x - pos[id].x), dy = m.y - pos[id].y
         if (id in rings ? dx < 32 && dy > -32 && dy < 46 : Math.hypot(dx, dy) < 18 || (dx < 50 && dy > 10 && dy < 34)) hit.add(id)
       }
     }
-    const cost = [...hit].reduce((n, id) => n + (id in rings ? 3 : 1), 0) + Math.abs(bend) * 4
+    const cost = [...hit].reduce((n, id) => n + (id in rings ? 3 : 1), 0) + Math.abs(bend) * 4 + (out ? 4 : 0)
     if (cost < least) { least = cost; best = bend }
-    if (!hit.size) break
+    if (!hit.size && !out) break
   }
   return best
 }

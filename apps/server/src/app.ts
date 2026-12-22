@@ -1,8 +1,9 @@
 import { EventEmitter } from 'node:events'
 import { Hono, type Context, type MiddlewareHandler } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import type { Db } from './db.ts'
-import { hash, requireHuman, secret, type AuthMode, type User } from './auth.ts'
-import { accountRoutes, machineUser } from './accounts.ts'
+import { fromElsewhere, hash, requireHuman, secret, type AuthMode, type User } from './auth.ts'
+import { accountRoutes, body, machineUser } from './accounts.ts'
 import { adminRoutes } from './admin.ts'
 import { githubRoutes, type GitHubConfig } from './github.ts'
 import { passkeyRoutes } from './passkey.ts'
@@ -47,8 +48,15 @@ const optChoices = (v: unknown) => v == null || (Array.isArray(v) && v.length <=
 export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubConfig) {
   // shortcut: in-process fan-out works for one server; use Postgres LISTEN/NOTIFY when running several ECS tasks.
   const feed = new EventEmitter()
+  feed.setMaxListeners(0) // one per open dashboard
   const emit = (e: FeedEvent) => feed.emit('event', e)
   const app = new Hono<Env>()
+  app.use('/api/*', async (c, next) => {
+    const no = fromElsewhere(mode, origin, c.req.header('origin'), c.req.header('host'))
+    if (no) return c.json({ error: no }, 403)
+    await next()
+  })
+  app.use('/api/*', bodyLimit({ maxSize: 512 * 1024, onError: (c) => c.json({ error: 'body too large' }, 413) }))
   const human = requireHuman(mode, db)
   if (mode !== 'none') accountRoutes(app, db, origin, human)
   if (mode !== 'none') adminRoutes(app, db, human)
@@ -61,7 +69,7 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
   // With sign-in: only a machine that ran relay login (its key in Authorization), and the owner is that person.
   // In a project the handle is name.project, so every project can have its own builder.
   app.post('/api/agents', async (c) => {
-    let { name, owner, role, project } = await c.req.json().catch(() => ({}))
+    let { name, owner, role, project } = await body(c)
     if (mode !== 'none') {
       owner = await machineUser(db, c.req.header('authorization')?.replace(/^Bearer /i, ''))
       if (!owner) return c.json({ error: 'this machine is not signed in. Run: relay login <url>' }, 401)
@@ -70,6 +78,8 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
     if (!optText(owner) || !optText(role)) return c.json({ error: `"owner" and "role" must be text up to ${MAX_TEXT} chars` }, 400)
     if (!optProject(project)) return c.json({ error: 'project: 1-32 of a-z, 0-9 or "-"' }, 400)
     if (project) name = `${name}.${project}`
+    // Nobody's agent may pass for a person who has an account here.
+    if (mode !== 'none' && (await db.query('select 1 from users where name = $1', [name])).rows.length) return c.json({ error: `@${name} is taken by a person` }, 409)
     const token = secret()
     const { rows } = await db.query(
       `insert into agents (name, owner, role, token_hash, project) values ($1, $2, $3, $4, $5) on conflict do nothing returning ${AGENT_COLS}`,
@@ -123,7 +133,7 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
 
   // Update my role and/or status, or join a project (once: agents from before projects have none). A status change is also logged to the feed.
   app.post('/api/me', async (c) => {
-    const { role, status, note, choices, project } = await c.req.json().catch(() => ({}))
+    const { role, status, note, choices, project } = await body(c)
     if (status !== undefined && !STATUSES.includes(status)) return c.json({ error: `status must be one of ${STATUSES.join(', ')}` }, 400)
     if (!optText(role) || !optText(note)) return c.json({ error: `"role" and "note" must be text up to ${MAX_TEXT} chars` }, 400)
     if (!optChoices(choices)) return c.json({ error: '"choices" must be up to 4 short texts (60 chars)' }, 400)
@@ -143,10 +153,10 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
 
   // Shared by agents (/api/messages) and people on the dashboard (/api/say).
   async function send(c: Context, sender: string) {
-    const { to, body, thread } = await c.req.json().catch(() => ({}))
-    if (typeof to !== 'string' || typeof body !== 'string' || !body) return c.json({ error: 'need "to" and "body"' }, 400)
-    if (body.length > MAX_BODY) return c.json({ error: 'body too large' }, 413)
-    if (thread != null && typeof thread !== 'string') return c.json({ error: '"thread" must be a string' }, 400)
+    const { to, body: text, thread } = await body(c)
+    if (typeof to !== 'string' || typeof text !== 'string' || !text) return c.json({ error: 'need "to" and "body"' }, 400)
+    if (text.length > MAX_BODY) return c.json({ error: 'body too large' }, 413)
+    if (!optText(thread)) return c.json({ error: `"thread" must be text up to ${MAX_TEXT} chars` }, 400)
     // A whole handle always wins, so replies go back to whoever wrote. Then @builder means the one in the sender's project,
     // then the only one there is.
     const short = to.replace(/^@/, '')
@@ -157,7 +167,7 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
     if (!recipient) return c.json({ error: found.length ? `more than one @${short}: use ${found.map((a) => `@${a.name}`).join(' or ')}` : `no agent @${short}` }, 404)
     const { rows } = await db.query(
       `insert into messages (sender, recipient, thread, body) values ($1, $2, $3, $4) returning ${MSG_COLS}`,
-      [sender, recipient, thread ?? null, body],
+      [sender, recipient, thread ?? null, text],
     )
     emit({ type: 'message', message: rows[0] })
     return c.json(rows[0], 201)
@@ -181,17 +191,17 @@ export function createApp(db: Db, mode: AuthMode, origin = '', github?: GitHubCo
   })
 
   // Messages for me, oldest first. Pass ?after=<last id you saw> to get only new ones.
-  // Fetching marks them delivered (the first time).
+  // Fetching marks them delivered (the first time). ?new=1 leaves out what was delivered before.
   app.get('/api/inbox', async (c) => {
     const after = Number(c.req.query('after') ?? 0) || 0
     const { rows } = await db.query(
       `with picked as (
-         select id, delivered_at is null as fresh from messages where recipient = $1 and id > $2 order by id limit 100
+         select id, delivered_at is null as fresh from messages where recipient = $1 and id > $2 and (not $3 or delivered_at is null) order by id limit 100
        )
        update messages m set delivered_at = coalesce(m.delivered_at, now())
        from picked where m.id = picked.id
        returning ${MSG_COLS.split(', ').map((col) => `m.${col}`).join(', ')}, picked.fresh`,
-      [c.get('agent'), after],
+      [c.get('agent'), after, c.req.query('new') === '1'],
     )
     rows.sort((a, b) => a.id - b.id)
     const fresh = rows.filter((r) => r.fresh)

@@ -111,6 +111,7 @@ test('admin page: only admins; remove a person cuts their sessions, machines and
   const dev = await (await req('/api/device', { json: {} })).res.json()
   await req('/api/device/approve', { json: { code: dev.code }, cookie: nika })
   const { key } = await (await req('/api/device/token', { json: { secret: dev.secret } })).res.json()
+  assert.equal((await app(req, '/api/agents', { name: 'nika' }, key)).status, 409, "an agent can't pass for a person")
   const agentToken = (await (await app(req, '/api/agents', { name: 'nika-bot' }, key)).json()).token
 
   const page = await (await req('/api/admin', { cookie: admin })).res.json()

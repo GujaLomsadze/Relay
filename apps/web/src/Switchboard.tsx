@@ -275,7 +275,7 @@ export function Switchboard({ nodes, snap, live, ready, now, me, tint, projects,
             <button key={n.id} type="button" ref={(el) => { if (el) els.current.set(n.id, el); else els.current.delete(n.id) }}
               className={['node', n.person ? 'person' : off ? 'off' : st.status, answered && 'answered', sel === n.id && 'sel', !touches(n.id, n.group) && 'dim'].filter(Boolean).join(' ')}
               style={{ '--t': tint[n.group] ?? '#A3A199' } as CSSProperties}
-              aria-pressed={sel === n.id} title={word || undefined}
+              aria-pressed={sel === n.id} title={[n.label, word].filter(Boolean).join(': ')}
               aria-label={n.person ? `${n.label}, person` : `${n.label}, ${off ? 'offline' : STATUS[st.status].label}${st.note && !off ? `: ${st.note}` : ''}${answered ? ', answered' : ''}${waiting ? `, ${waiting} waiting` : ''}`}
               onClick={() => onSelect(sel === n.id ? null : n.id)}
               onFocus={(e) => { // reached with the keyboard while out of view: move the camera to it

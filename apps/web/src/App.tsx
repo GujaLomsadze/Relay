@@ -9,7 +9,15 @@ import { ago, problem } from './text.ts'
 
 type User = { name: string; admin: boolean }
 
-const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 32)
+const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/^-+/, '').slice(0, 32)
+// Signed out meanwhile (expired, or removed by an admin): start over at the sign-in page.
+async function get(path: string) {
+  const r = await fetch(path)
+  if (r.status === 401) location.reload()
+  if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)
+  return r.json()
+}
+
 async function post<T = any>(path: string, json: unknown): Promise<T> {
   const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(json) })
   const data = await r.json().catch(() => ({}))
@@ -19,8 +27,14 @@ async function post<T = any>(path: string, json: unknown): Promise<T> {
 
 export function App() {
   const [auth, setAuth] = useState('')
-  useEffect(() => { fetch('/api/health').then((r) => r.json()).then((h) => setAuth(h.auth)) }, [])
-  return auth === 'passkey' || auth === 'github' ? <AccountApp mode={auth} /> : auth ? <OpenApp /> : null
+  const [away, setAway] = useState(false)
+  useEffect(() => {
+    let timer: number
+    const ask = () => get('/api/health').then((h) => setAuth(h.auth), () => { setAway(true); timer = window.setTimeout(ask, 2000) })
+    ask()
+    return () => clearTimeout(timer)
+  }, [])
+  return auth === 'passkey' || auth === 'github' ? <AccountApp mode={auth} /> : auth ? <OpenApp /> : away ? <p className="empty" role="status">Relay isn't answering. Trying again…</p> : null
 }
 
 // Open mode: no accounts, you just say who you are.
@@ -213,12 +227,12 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
   const side = useRef<HTMLElement>(null)
 
   useEffect(() => {
-    const loadAgents = () => fetch('/api/agents').then((r) => r.json())
-      .then((list: Agent[]) => { setAgents(Object.fromEntries(list.map((a) => [a.name, a]))); setLoaded(true) })
+    const loadAgents = () => get('/api/agents')
+      .then((list: Agent[]) => { setAgents(Object.fromEntries(list.map((a) => [a.name, a]))); setLoaded(true) }).catch(() => {}) // away for a moment: the next round tries again
     // Runs on every (re)connect, so nothing sent while the connection was down goes missing.
-    const loadFeed = () => fetch('/api/feed').then((r) => r.json())
+    const loadFeed = () => get('/api/feed')
       .then((evs: FeedEvent[]) => { setItems((list) => merge(list, evs.map(toItem).filter((i): i is Item => !!i))); setReady(true)
-        setRead((r) => ('' in r ? r : { '': Math.max(0, ...evs.map((e) => (e.type === 'message' ? e.message.id : 0))) })) })
+        setRead((r) => ('' in r ? r : { '': Math.max(0, ...evs.map((e) => (e.type === 'message' ? e.message.id : 0))) })) }).catch(() => {})
     loadAgents()
     // Presence comes from last_seen, which only changes in the database: refresh it, and re-render "seen 3m ago".
     // shortcut: polls every 5 s; push presence over the WebSocket if the agent list ever gets large.

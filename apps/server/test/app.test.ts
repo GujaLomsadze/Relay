@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createApp, type FeedEvent } from '../src/app.ts'
-import { isPrivateHost } from '../src/auth.ts'
+import { fromElsewhere, isPrivateHost } from '../src/auth.ts'
 import { openDb } from '../src/db.ts'
 
 async function setup() {
@@ -158,4 +158,38 @@ test('a stuck agent offers answers to pick from; the next status clears them', a
   assert.equal((await (await me({ status: 'working' })).json()).choices, null)
   assert.equal((await me({ status: 'needs_you', choices: ['a', 'b', 'c', 'd', 'e'] })).status, 400)
   assert.equal((await me({ status: 'needs_you', choices: 'Ship it' })).status, 400)
+})
+
+test('other websites in the same browser can neither read nor write', async () => {
+  const site = 'https://relay.example.com'
+  const no = (mode: 'none' | 'github', from: string | undefined, host: string, origin = mode === 'none' ? '' : site) => !!fromElsewhere(mode, origin, from, host)
+  assert.ok(no('none', 'https://evil.example', '127.0.0.1:7788'))
+  assert.ok(no('none', 'null', '127.0.0.1:7788'))
+  assert.ok(no('none', 'http://localhost:3000', 'localhost:7788'), 'another local app')
+  assert.ok(no('none', 'http://evil.example:7788', 'evil.example:7788'), 'its domain pointed at this machine')
+  assert.ok(no('none', undefined, 'evil.example'), 'the same, reading')
+  for (const h of ['127.0.0.1:7788', 'localhost:5173', '[::1]:7788', 'myserver:7788', 'box.tail1234.ts.net', 'nas.local']) assert.ok(!no('none', `http://${h}`, h), h)
+  assert.ok(!no('none', undefined, 'localhost:7788'), 'agents and scripts')
+  assert.ok(!no('none', site, 'relay.example.com', site))
+  assert.ok(no('github', 'https://evil.example', 'relay.example.com'))
+  assert.ok(!no('github', site, '127.0.0.1:7788'), 'a proxy may rewrite Host')
+  assert.ok(!no('github', undefined, 'relay.example.com'))
+
+  const { app } = createApp(await openDb(), 'none')
+  assert.equal((await app.request('/api/say?as=guja', { method: 'POST', headers: { origin: 'https://evil.example', host: '127.0.0.1' }, body: '{}' })).status, 403)
+})
+
+test('odd and oversized bodies are refused, not a crash', async () => {
+  const { app } = createApp(await openDb(), 'none')
+  const send = (body: string) => app.request('/api/agents', { method: 'POST', body, headers: { 'content-length': String(body.length) } })
+  assert.equal((await send('null')).status, 400)
+  assert.equal((await send('x'.repeat(600_000))).status, 413)
+})
+
+test('?new=1 gives each message once; the plain inbox still has it', async () => {
+  const { call, register } = await setup()
+  const a = await register('a'), b = await register('b')
+  await call('/api/messages', { token: a, json: { to: 'b', body: 'deploy?' } })
+  const count = async (q: string) => (await (await call(`/api/inbox${q}`, { token: b })).json()).length
+  assert.deepEqual([await count('?new=1'), await count('?new=1'), await count('')], [1, 0, 1])
 })

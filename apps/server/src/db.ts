@@ -3,7 +3,7 @@ import { PGlite } from '@electric-sql/pglite'
 import pg from 'pg'
 
 // pg.Pool and PGlite share this shape, so the rest of the server doesn't care which one it got.
-export type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }
+export type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }>; close: () => Promise<void> }
 
 const schema = [
   `create table if not exists agents (
@@ -86,11 +86,18 @@ const schema = [
   `alter table agents add column if not exists choices jsonb`,
 ]
 
+function postgres(connectionString: string): Db {
+  const pool = new pg.Pool({ connectionString })
+  // Postgres restarting drops idle connections; the pool opens new ones. Unhandled, this event would end the server.
+  pool.on('error', (e) => console.error(`relay: lost a database connection: ${e.message}`))
+  return { query: (sql, params) => pool.query(sql, params), close: () => pool.end() }
+}
+
 // postgres://… → real Postgres (Hetzner, RDS). Anything else → embedded PGlite at that folder; undefined = in memory.
 export async function openDb(target?: string): Promise<Db> {
   const remote = target?.startsWith('postgres')
   if (target && !remote) mkdirSync(target, { recursive: true }) // PGlite only creates the last folder itself
-  const db: Db = remote ? new pg.Pool({ connectionString: target }) : new PGlite(target)
+  const db: Db = remote ? postgres(target!) : new PGlite(target)
   for (const sql of schema) await db.query(sql)
   return db
 }

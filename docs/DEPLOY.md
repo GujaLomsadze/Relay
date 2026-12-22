@@ -47,8 +47,7 @@ ssh root@relay.example.com
 curl -fsSL https://get.docker.com | sh
 git clone https://github.com/GujaLomsadze/Relay.git && cd Relay
 
-umask 077   # .env holds secrets
-cat > .env <<EOF
+(umask 077; cat > .env) <<EOF   # secrets: only you can read it
 RELAY_DOMAIN=relay.example.com
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 GITHUB_CLIENT_ID=paste-client-id

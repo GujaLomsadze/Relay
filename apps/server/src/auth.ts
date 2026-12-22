@@ -47,6 +47,18 @@ export async function createInvite(db: Db, origin: string, opts: { admin?: boole
   return `${origin}/invite/${token}`
 }
 
+// Keeps other websites open in the same browser away from Relay. Requests without Origin (agents, scripts) are not from a page.
+// With sign-in, pages must be on the public URL. Open mode has no accounts to protect it, so there the page must be Relay's own,
+// under a name that can't be someone else's domain pointed at this machine (DNS rebinding).
+export function fromElsewhere(mode: AuthMode, publicOrigin: string, from: string | undefined, host: string | undefined): string | null {
+  if (mode !== 'none') return from && from !== publicOrigin ? `this Relay only accepts pages from ${publicOrigin}` : null
+  if (from && from === publicOrigin) return null
+  if (from && from.replace(/^https?:\/\//, '') !== host) return 'requests from other websites are not allowed'
+  const name = host?.replace(/:\d+$/, '').toLowerCase()
+  const ours = !name || /^[\d.]+$|^\[.*\]$|^[^.]+$|\.(localhost|local|lan|internal|home\.arpa|ts\.net)$/.test(name) || publicOrigin.replace(/^https?:\/\//, '') === host
+  return ours ? null : `unknown address ${name}. If this is your Relay, start it with RELAY_ORIGIN set to the URL people open`
+}
+
 // Open mode must not face the internet by accident.
 export function isPrivateHost(host: string): boolean {
   if (host === 'localhost' || host === '::1') return true

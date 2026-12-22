@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url'
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { createNodeWebSocket } from '@hono/node-ws'
-import { authMode, createInvite, isPrivateHost } from './auth.ts'
+import { getCookie } from 'hono/cookie'
+import { secureHeaders } from 'hono/secure-headers'
+import { SESSION_COOKIE, authMode, createInvite, isPrivateHost, sessionUser } from './auth.ts'
 import { createApp } from './app.ts'
 import { openDb } from './db.ts'
 
@@ -46,22 +48,30 @@ if (mode !== 'none' && !adminsByName && !(await db.query('select 1 from users li
 const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app })
 
 // Live feed for the dashboard: every FeedEvent as one JSON text frame.
-app.get('/api/live', human, upgradeWebSocket(() => {
+app.get('/api/live', human, upgradeWebSocket((c) => {
   let off = () => {}
+  const session = getCookie(c, SESSION_COOKIE)
   return {
     onOpen(_evt, ws) {
       const send = (e: unknown) => ws.send(JSON.stringify(e))
       feed.on('event', send)
-      off = () => feed.off('event', send)
+      // Signed out, removed or expired: stop showing them what is said.
+      const check = mode === 'none' ? undefined : setInterval(() => {
+        sessionUser(db, session).then((user) => { if (!user) ws.close() }, () => {}) // database away: ask again next time
+      }, 30_000)
+      off = () => { feed.off('event', send); clearInterval(check) }
     },
     onClose: () => off(),
   }
 }))
 
+app.all('/api/*', (c) => c.json({ error: 'no such route' }, 404))
+
 // Built dashboard (npm run build), served from the same origin.
 const web = fileURLToPath(new URL('../../web/dist', import.meta.url))
 if (existsSync(web)) {
   const root = relative(process.cwd(), web)
+  app.use('/*', secureHeaders({ xFrameOptions: 'DENY', strictTransportSecurity: false })) // HTTPS is the proxy's business
   app.use('/*', serveStatic({ root }))
   app.get('*', serveStatic({ root, path: 'index.html' }))
 }
@@ -69,3 +79,6 @@ if (existsSync(web)) {
 const server = serve({ fetch: app.fetch, hostname: host, port }, () =>
   console.log(`relay listening on http://${host}:${port}  (auth: ${mode})`))
 injectWebSocket(server)
+
+// docker stop and Ctrl-C: node ignores SIGTERM as a container's first process, which would cost ten seconds on every update.
+for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { db.close().finally(() => process.exit(0)) })

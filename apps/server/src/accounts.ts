@@ -14,7 +14,8 @@ const DEVICE_MINUTES = 10
 const MAX_PENDING_DEVICES = 100 // unauthenticated endpoint: keep the table small
 const CODE_CHARS = 'BCDFGHJKLMNPQRSTVWXZ23456789' // no vowels or look-alikes
 
-export const body = (c: Context) => c.req.json().catch(() => ({}))
+// The JSON body, or {} when there is none (or it isn't an object).
+export const body = async (c: Context): Promise<any> => (await c.req.json().catch(() => null)) ?? {}
 const userCode = () => Array.from({ length: 8 }, (_, i) => (i === 4 ? '-' : '') + CODE_CHARS[randomInt(CODE_CHARS.length)]).join('')
 
 export function accounts(db: Db, origin: string) {
@@ -34,6 +35,7 @@ export function accounts(db: Db, origin: string) {
     },
     async startSession(c: Context, name: string) {
       const token = secret()
+      await db.query('delete from sessions where expires_at < now()')
       await db.query('insert into sessions (token_hash, user_name, expires_at) values ($1, $2, now() + make_interval(days => $3))',
         [hash(token), name, SESSION_DAYS])
       setCookie(c, SESSION_COOKIE, token, { httpOnly: true, secure, sameSite: 'Strict', path: '/', maxAge: SESSION_DAYS * 86400 })
