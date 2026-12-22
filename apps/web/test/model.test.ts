@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { along, crossings, curve, layout, route } from '../src/layout.ts'
-import { buildNodes, linkEnds, linkKey, merge, scope, snapshot, tints, type Agent, type Item } from '../src/model.ts'
+import { buildNodes, faces, flows, initials, linkEnds, linkKey, merge, scope, snapshot, tints, type Agent, type Item } from '../src/model.ts'
 
 const now = Date.parse('2026-12-22T12:00:00Z')
 const iso = (min: number) => new Date(now + min * 60_000).toISOString()
@@ -95,4 +95,27 @@ test('a project shows its agents, whoever they talk with, and what was said ther
 test('people sit in the middle of their agents', () => {
   const nodes = crowd([5, 3]), { pos, rings } = layout(nodes, [], 1.5)
   for (const n of nodes) if (!n.person) assert.ok(Math.abs(Math.hypot(pos[n.id].x - pos[n.group].x, pos[n.id].y - pos[n.group].y) - rings[n.group]) < 0.01)
+})
+
+test('by project: agents around their project, people beside it; the overview adds up what projects say to each other', () => {
+  const agents = table(agent('api', 'nika', { project: 'backend' }), agent('db', 'guja', { project: 'data' }), agent('db2', 'guja', { project: 'data' }), agent('helper', 'sam'), agent('sam', 'sam', { human: true }))
+  const { nodes } = buildNodes(agents, 'guja', now, false, 'project'), at = Object.fromEntries(nodes.map((n) => [n.id, n.group]))
+  assert.deepEqual(at, { '#': '#', '#backend': '#backend', '#data': '#data', api: '#backend', db: '#data', db2: '#data', helper: '#', guja: 'people', sam: 'people' })
+  const { pos, rings } = layout(nodes, [], 1.5)
+  assert.equal(Object.keys(pos).length, 9)
+  assert.deepEqual(Object.keys(rings).sort(), ['#', '#backend', '#data'])
+  assert.deepEqual(buildNodes(agents, 'guja', now, false, 'overview').nodes.map((n) => n.id).sort(), ['#', '#backend', '#data', 'guja', 'sam'])
+
+  const { links } = snapshot(agents, [msg(1, 'api', 'db', -5, null), msg(2, 'db2', 'api', -4, null), msg(3, 'db', 'db2', -3, null), msg(4, 'sam', 'helper', -2, null)], null)
+  assert.deepEqual(flows(links, agents).map((l) => [l.key, l.n]), [['#backend|#data', 2], ['#|sam', 1]], 'talk inside a project stays out')
+  assert.deepEqual(linkEnds('#backend|#data'), ['#backend', '#data'])
+})
+
+test('everyone has their own icon, the same for every viewer', () => {
+  const agents = table(...['guja', 'nika', 'sam', 'luka', 'ana'].map((o) => agent(`a-${o}`, o)))
+  const f = faces(agents, 'guja', 6)
+  assert.equal(new Set(Object.values(f)).size, 5)
+  assert.deepEqual(faces(agents, 'sam', 6), f)
+  assert.equal(Object.keys(faces(agents, 'guja', 3)).length, 5, 'more people than icons still works')
+  assert.deepEqual(['claude-1', 'builder', 'a', 'shop-db'].map(initials), ['C1', 'BU', 'A', 'SD'])
 })

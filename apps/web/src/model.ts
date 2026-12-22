@@ -37,7 +37,15 @@ export function merge(old: Item[], more: Item[]): Item[] {
 export const linkKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`)
 export const linkEnds = (sel: string | null) => (sel && !sel.startsWith('~') && sel.includes('|') ? sel.split('|') as [string, string] : null)
 
-export type Node = { id: string; label: string; group: string; person: boolean; agent?: Agent }
+// How the board is arranged: around the people, around the projects, or only the projects and what goes on between them.
+export type By = 'person' | 'project' | 'overview'
+// hub: sits in the middle of its group. runs: the agents of a project tile.
+export type Node = { id: string; label: string; group: string; person: boolean; hub: boolean; agent?: Agent; runs?: string[] }
+
+// A project is "#name" wherever an id is expected; "#" holds the agents that help in every project. No handle has a "#".
+export const isProject = (id: string) => id.startsWith('#')
+export const projectName = (id: string) => id.slice(1) || 'Any project'
+export const home = (agents: Record<string, Agent>, id: string) => (agents[id] && !agents[id].human ? `#${agents[id].project ?? ''}` : id)
 
 // In a project the handle ends in it (builder.invoices); the dashboard shows just "builder".
 export const labelOf = (a: Agent) => (a.project && a.name.endsWith(`.${a.project}`) ? a.name.slice(0, -a.project.length - 1) : a.name)
@@ -53,29 +61,61 @@ export function scope(agents: Record<string, Agent>, items: Item[], project: str
 
 // Everyone gets a colour of their own; you are always the first. Orange stays free: it means "needs you".
 const TINTS = ['#8DB4D6', '#C4A1CF', '#9DC3A0', '#D3C07E', '#D79AA8', '#7FC4C1']
+const PROJECT_TINTS = ['#7FC4C1', '#A6ABE3', '#D6A2CB', '#B8C780', '#DDB48F', '#8FB8E0']
+const peopleIn = (agents: Record<string, Agent>) => [...new Set(Object.values(agents).map((a) => (a.human ? a.name : a.owner)))].sort()
 export function tints(agents: Record<string, Agent>, me: string): Record<string, string> {
-  const people = new Set(Object.values(agents).map((a) => (a.human ? a.name : a.owner)).sort())
-  people.delete(me)
-  return Object.fromEntries([me, ...people].map((p, i) => [p, TINTS[i % TINTS.length]]))
+  const projects = [...new Set(Object.values(agents).flatMap((a) => a.project ?? []))].sort()
+  return Object.fromEntries([['#', '#A3A199'], ...projects.map((p, i) => [`#${p}`, PROJECT_TINTS[i % PROJECT_TINTS.length]]),
+    ...[me, ...peopleIn(agents).filter((p) => p !== me)].map((p, i) => [p, TINTS[i % TINTS.length]])])
 }
 
-// Agents grouped around the person who runs them. Agents nobody has seen for a day stay out unless they are stuck or asked for.
-export function buildNodes(agents: Record<string, Agent>, me: string, now: number, showAll: boolean) {
+// Which of n icons each person has: picked by name, so everyone sees the same one, and shared only when all are taken.
+export function faces(agents: Record<string, Agent>, me: string, n: number): Record<string, number> {
+  const face: Record<string, number> = {}, taken = new Set<number>()
+  for (const p of [...new Set([...peopleIn(agents), me])].sort()) {
+    let i = [...p].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % n
+    while (taken.size < n && taken.has(i)) i = (i + 1) % n
+    taken.add(i); face[p] = i
+  }
+  return face
+}
+
+// claude-1 is C1, builder is BU: agents with the same first letter stay apart.
+export const initials = (s: string) => {
+  const parts = s.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+  return (parts.length > 1 ? parts[0][0] + parts.at(-1)![0] : (parts[0] ?? '?').slice(0, 2)).toUpperCase()
+}
+
+// Agents around whoever runs them, or around their project. Agents nobody has seen for a day stay out unless they are stuck or asked for.
+export function buildNodes(agents: Record<string, Agent>, me: string, now: number, showAll: boolean, by: By = 'person') {
   const list = Object.values(agents)
   const stale = (a: Agent) => !isStuck(a.status) && !(a.last_seen && now - Date.parse(a.last_seen) < 24 * HOUR)
   const bots = list.filter((a) => !a.human)
   const shown = bots.filter((a) => showAll || !stale(a))
-  const people = new Set([me, ...shown.map((a) => a.owner), ...list.filter((a) => a.human).map((a) => a.name)])
-  const nodes: Node[] = shown.map((a) => ({ id: a.name, label: labelOf(a), group: a.owner, person: false, agent: a }))
+  const people = new Set([me, ...(by === 'person' ? shown.map((a) => a.owner) : []), ...list.filter((a) => a.human).map((a) => a.name)])
+  const nodes: Node[] = by === 'overview' ? [] : shown.map((a) => ({ id: a.name, label: labelOf(a), group: by === 'person' ? a.owner : home(agents, a.name), person: false, hub: false, agent: a }))
+  if (by !== 'person') for (const id of new Set(shown.map((a) => home(agents, a.name)))) {
+    nodes.push({ id, label: projectName(id), group: by === 'project' ? id : 'all', person: false, hub: by === 'project', runs: shown.filter((a) => home(agents, a.name) === id).map((a) => a.name) })
+  }
   for (const p of people) {
     if (!p) continue // registered without an owner
     const handle = /^[a-z0-9.-]+$/.test(p) && (!agents[p] || agents[p].human)
-    nodes.push({ id: handle ? p : `~${p}`, label: p, group: p, person: true, agent: handle ? agents[p] : undefined })
+    nodes.push({ id: handle ? p : `~${p}`, label: p, group: by === 'person' ? p : by === 'project' ? 'people' : 'all', person: true, hub: by === 'person', agent: handle ? agents[p] : undefined })
   }
   return { nodes: nodes.sort((a, b) => a.id.localeCompare(b.id)), hidden: bots.length - shown.length }
 }
 
 export type Link = { key: string; a: string; b: string; n: number; last: number } // a and b in linkKey order
+// The same talk, added up per project: who depends on whom.
+export function flows(links: Link[], agents: Record<string, Agent>): Link[] {
+  const sum = new Map<string, Link>()
+  for (const l of links) {
+    const p = home(agents, l.a), q = home(agents, l.b), key = linkKey(p, q), old = sum.get(key), [a, b] = p < q ? [p, q] : [q, p]
+    if (p !== q) sum.set(key, { key, a, b, n: (old?.n ?? 0) + l.n, last: Math.max(old?.last ?? 0, l.last) })
+  }
+  return [...sum.values()]
+}
+
 export type Snapshot = {
   seen: Item[]; links: Link[]; waiting: Record<string, number>
   status: Record<string, { status: Status; note: string | null; since: number }>

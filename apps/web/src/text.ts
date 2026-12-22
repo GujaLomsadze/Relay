@@ -1,3 +1,13 @@
+import type { Status } from './model.ts'
+
+export const STATUS: Record<Status, { label: string; cls: string }> = {
+  idle: { label: 'idle', cls: 'chip' },
+  working: { label: 'working', cls: 'chip working' },
+  needs_you: { label: 'needs you', cls: 'chip needs' },
+  blocked: { label: 'blocked', cls: 'chip blocked' },
+  done: { label: 'done', cls: 'chip done' },
+}
+
 export const time = (iso: string | number) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
 export const ago = (iso: string | null, now: number) => {
   if (!iso) return 'never seen'

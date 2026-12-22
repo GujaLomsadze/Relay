@@ -1,11 +1,12 @@
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 
 import { Feed } from './Feed.tsx'
-import { Messenger, Who, type Stuck } from './Messenger.tsx'
-import { HOUR, buildNodes, isStuck, itemAt, itemKey, linkEnds, linkKey, merge, online, scope, snapshot, tints, toItem, type Agent, type FeedEvent, type Item } from './model.ts'
+import { Messenger, type Stuck } from './Messenger.tsx'
+import { HOUR, buildNodes, faces, flows, home, isProject, isStuck, itemAt, itemKey, linkEnds, linkKey, merge, online, scope, snapshot, tints, toItem, type Agent, type By, type FeedEvent, type Item } from './model.ts'
 import { Switchboard, Timeline, type Pulse } from './Switchboard.tsx'
 import { ago, problem } from './text.ts'
+import { FACES, Face, Who } from './Who.tsx'
 
 type User = { name: string; admin: boolean }
 
@@ -200,6 +201,27 @@ function Invite({ onMade }: { onMade?: () => void }) {
 }
 
 const REPLAY_SPEED = 110 // an hour plays in about 33 seconds
+const VIEWS = { project: 'By project', person: 'By person', overview: 'Overview', feed: 'Feed' }
+type View = keyof typeof VIEWS
+
+// The drawer beside the board: drag its edge, widen it so list and chat sit side by side, or put it away. Remembered on this device.
+const SLIM = 320, WIDE = 860 // the list joins the chat from 760 up (styles.css)
+function useDrawer() {
+  const usual = () => (innerWidth <= 1280 ? 350 : 404), room = () => Math.max(SLIM, innerWidth - 380)
+  const [width, setWidth] = useState(() => Number(localStorage.getItem('relay.drawer')) || usual())
+  const [shut, setShut] = useState(() => localStorage.getItem('relay.drawer-shut') === '1')
+  const size = (w: number) => { const next = Math.round(Math.min(room(), Math.max(SLIM, w))); setWidth(next); localStorage.setItem('relay.drawer', String(next)) }
+  const close = (yes: boolean) => { setShut(yes); localStorage.setItem('relay.drawer-shut', yes ? '1' : '') }
+  const wide = width >= 760
+  const edge = {
+    role: 'separator', tabIndex: 0, 'aria-orientation': 'vertical', 'aria-label': 'Width of the conversations', 'aria-valuenow': width, 'aria-valuemin': SLIM, 'aria-valuemax': room(), title: 'Drag to resize, double-click to reset',
+    onPointerDown: (e: ReactPointerEvent) => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId) },
+    onPointerMove: (e: ReactPointerEvent) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) size(innerWidth - e.clientX) },
+    onDoubleClick: () => size(usual()),
+    onKeyDown: (e: React.KeyboardEvent) => { const by = { ArrowLeft: 40, ArrowRight: -40 }[e.key]; if (by) { e.preventDefault(); size(width + by) } },
+  } as const
+  return { width, shut, close, wide, edge, widen: () => size(wide ? usual() : WIDE) }
+}
 
 function Dashboard({ name, auth, admin, device, onLeave }: {
   name: string; auth: 'none' | Mode; admin?: boolean; device?: string | null; onLeave: () => void
@@ -214,7 +236,8 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
   const [connected, setConnected] = useState(false)
   const [fresh, setFresh] = useState(new Set<string>())
   const [now, setNow] = useState(Date.now())
-  const [view, setView] = useState<'board' | 'feed'>(() => (localStorage.getItem('relay.view') === 'feed' ? 'feed' : 'board'))
+  const [picked, setPicked] = useState(() => localStorage.getItem('relay.view') ?? '')
+  const drawer = useDrawer()
   const [sel, setSel] = useState<string | null>(null) // a node id or a wire (linkKey)
   const [connecting, setConnecting] = useState(false) // the side panel shows how to connect an agent
   const [showAll, setShowAll] = useState(false)
@@ -282,6 +305,7 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
     const partner = linkEnds(s)?.includes(name) && linkEnds(s)!.find((n) => n !== name)
     if (partner && agents[partner] && !agents[partner].human) s = partner // your wire to an agent is your chat with it
     setSel(s); setConnecting(false); setLook(from || linkEnds(s) ? null : s)
+    if (s) drawer.close(false)
     // On small screens the panel is below the board: bring it into view.
     if (s && innerWidth <= 900) requestAnimationFrame(() => side.current?.scrollIntoView({ block: 'start' }))
   }
@@ -298,21 +322,28 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
   // From here on, only the picked project.
   const here = useMemo(() => scope(agents, items, current), [agents, items, current])
   const all = Object.values(here.agents).filter((a) => !a.human)
-  const who = useMemo(() => ({ agents, me: name, tint: tints(agents, name) }), [agents, name])
+  // Without projects there is only one way to arrange things, and an overview needs at least two.
+  const views = (Object.keys(VIEWS) as View[]).filter((v) => v === 'feed' || v === 'person' || projects.length > (v === 'overview' ? 1 : 0))
+  const view = views.find((v) => v === picked) ?? views[0], by: By = view === 'feed' ? 'person' : view
+  const who = useMemo(() => ({ agents, me: name, by, tint: tints(agents, name), face: faces(agents, name, FACES) }), [agents, name, by])
   // People write as themselves; in open mode that's the name they typed.
   const say = (to: string, body: string) => post(`/api/say${auth === 'none' ? `?as=${encodeURIComponent(name)}` : ''}`, { to, body }).then(() => seek(null))
   const snap = useMemo(() => snapshot(here.agents, here.items, at), [here, at])
-  const { nodes, hidden } = buildNodes(here.agents, name, now, showAll)
-  const people = nodes.filter((n) => n.person).sort((a, b) => Number(b.label === name) - Number(a.label === name))
+  const { nodes, hidden } = buildNodes(here.agents, name, now, showAll, by)
+  // The overview draws projects, so agents and wires there stand for the project they are in.
+  const homeOf = useMemo(() => (by === 'overview' ? (id: string) => home(agents, id) : (id: string) => id), [agents, by])
+  const drawn = useMemo(() => (by === 'overview' ? { ...snap, links: flows(snap.links, agents) } : snap), [snap, agents, by])
+  const ends = linkEnds(sel), onBoard = ends && homeOf(ends[0]) !== homeOf(ends[1]) ? linkKey(homeOf(ends[0]), homeOf(ends[1])) : sel && homeOf(ends ? ends[0] : sel)
+  const people = buildNodes(here.agents, name, now, showAll).nodes.filter((n) => n.person).sort((a, b) => Number(b.label === name) - Number(a.label === name))
   // Stuck agents nobody has answered yet: questions first, then the longest wait. Yours (or nobody's) wait for you.
   const needs: Stuck[] = all.map((a) => ({ name: a.name, mine: !a.owner || a.owner === name, ...snap.status[a.name] }))
     .filter((a) => isStuck(a.status) && !snap.answered[a.name])
     .sort((a, b) => b.status.localeCompare(a.status) || a.since - b.since)
   const mine = needs.filter((n) => n.mine), next = mine[(mine.findIndex((n) => n.name === sel) + 1) % mine.length]
-  const show = (v: typeof view) => { localStorage.setItem('relay.view', v); setView(v) }
+  const show = (v: View) => { localStorage.setItem('relay.view', v); setPicked(v); setLook(null) }
 
   // The open conversation counts as read, also while it goes on.
-  const open = linkEnds(sel) ? sel! : sel && agents[sel] && !agents[sel].human ? linkKey(name, sel) : null
+  const open = ends ? (ends.some(isProject) ? null : sel!) : sel && agents[sel] && !agents[sel].human ? linkKey(name, sel) : null
   const lastOpen = open ? here.items.findLast((i) => i.kind === 'message' && linkKey(i.m.sender, i.m.recipient) === open) : undefined
   const lastId = lastOpen?.kind === 'message' ? lastOpen.m.id : 0
   useEffect(() => { if (open && lastId) setRead((r) => ({ ...r, [open]: lastId })) }, [open, lastId])
@@ -327,10 +358,9 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
           {projects.map((p) => <option key={p}>{p}</option>)}
         </select>}
         <div className="seg" role="group" aria-label="View">
-          <button aria-pressed={view === 'board'} onClick={() => show('board')}>Switchboard</button>
-          <button aria-pressed={view === 'feed'} onClick={() => show('feed')}>Feed</button>
+          {views.map((v) => <button key={v} aria-pressed={view === v} onClick={() => show(v)}>{VIEWS[v]}</button>)}
         </div>
-        <button className="link-btn" aria-pressed={connecting} onClick={() => { setConnecting(!connecting); if (!connecting && innerWidth <= 900) requestAnimationFrame(() => side.current?.scrollIntoView()) }}>Connect an agent</button>
+        <button className="link-btn" aria-pressed={connecting} onClick={() => { setConnecting(!connecting); drawer.close(false); if (!connecting && innerWidth <= 900) requestAnimationFrame(() => side.current?.scrollIntoView()) }}>Connect an agent</button>
         {auth === 'none' && <span className="open-mode" role="status">Open mode: anyone on this network can join</span>}
         <div className="me">
           {mine.length > 0 && <button className="primary small" onClick={() => select(next.name)}>
@@ -345,35 +375,41 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
       <div className="layout">
         <main className="main">
           <header className="main-head">
-            <h1 className="sr">{view === 'board' ? 'Switchboard' : 'Feed'}</h1>
+            <h1 className="sr">{VIEWS[view]}</h1>
             {at !== null ? <span className="live past">looking back</span>
               : <span className={connected ? 'live' : 'live off'}>{connected ? '● live' : '○ reconnecting'}</span>}
             <span className="hint">{all.filter((a) => online(a, now)).length} of {all.length} online</span>
-            {(hidden > 0 || showAll) && view === 'board' && <button className="link-btn" title="Agents nobody has seen for a day" onClick={() => setShowAll(!showAll)}>{showAll ? 'Hide inactive' : `Show ${hidden} inactive`}</button>}
+            {(hidden > 0 || showAll) && view !== 'feed' && <button className="link-btn" title="Agents nobody has seen for a day" onClick={() => setShowAll(!showAll)}>{showAll ? 'Hide inactive' : `Show ${hidden} inactive`}</button>}
             {people.length > 1 && <div className="people" role="group" aria-label="Whose agents">
               <button aria-pressed={!people.some((p) => p.id === sel)} onClick={() => select(null)}>Everyone</button>
-              {people.map((p) => <button key={p.id} aria-pressed={sel === p.id} style={{ '--t': who.tint[p.label] } as CSSProperties} onClick={() => select(p.id, 'board')}><i />{p.label === name ? 'you' : p.label}</button>)}
+              {people.map((p) => <button key={p.id} aria-pressed={sel === p.id} style={{ '--t': who.tint[p.label] } as CSSProperties} onClick={() => select(p.id, 'board')}><span className="badge"><Face who={p.label} /></span>{p.label === name ? 'you' : p.label}</button>)}
             </div>}
             <div className="filters">
               {!rewind && items.length > 0 && <button className="link-btn" onClick={() => { setRewind(true); setAt(Date.now() - HOUR); setPlaying(true) }}>Replay last hour</button>}
+              {drawer.shut && <button className="filter show-side" onClick={() => drawer.close(false)}>Conversations</button>}
             </div>
           </header>
           {loaded && all.length === 0 ? (
             <div className="start"><div className="card"><ConnectHelp name={name} auth={auth} /></div></div>
-          ) : view === 'board' ? (
-            <Switchboard nodes={nodes} snap={snap} live={at === null} ready={ready} now={at ?? now} me={name} tint={who.tint} projects={!current} sel={sel} look={look} onSelect={(s) => select(s, 'board')} pulses={pulses} />
+          ) : view !== 'feed' ? (
+            <Switchboard nodes={nodes} snap={drawn} live={at === null} ready={ready} now={at ?? now} home={homeOf} projects={!current} sel={onBoard} look={look && homeOf(look)} onSelect={(s) => select(s, 'board')} pulses={pulses} />
           ) : <Feed seen={snap.seen} person={people.find((p) => p.id === sel)?.label} fresh={fresh} live={at === null} now={now} projects={!current} onSelect={select} />}
           {rewind && <Timeline items={here.items} now={now} t={at} playing={playing} onSeek={seek} onClose={() => { seek(null); setRewind(false) }}
             onPlay={() => { if (at === null) setAt(Date.now() - HOUR); setPlaying(!playing) }} />}
         </main>
-        <aside className="side" ref={side} aria-label="Details">
+        <aside className={drawer.shut ? 'side shut' : 'side'} ref={side} aria-label="Conversations" style={{ '--drawer': `${drawer.width}px` } as CSSProperties}>
+          <div className="edge" {...drawer.edge} />
+          <div className="drawer-tools">
+            <button aria-pressed={drawer.wide} title={drawer.wide ? 'Make narrower' : 'Make wider'} aria-label={drawer.wide ? 'Make narrower' : 'Make wider'} onClick={drawer.widen}><svg viewBox="0 0 16 16" aria-hidden="true"><path d={drawer.wide ? 'M2 8h5M4.5 5.5 7 8l-2.5 2.5M14 8H9M11.5 5.5 9 8l2.5 2.5' : 'M7 8H2M4.5 5.5 2 8l2.5 2.5M9 8h5M11.5 5.5 14 8l-2.5 2.5'} /></svg></button>
+            <button title="Hide" aria-label="Hide conversations" onClick={() => drawer.close(true)}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3l5 5-5 5M12.5 3v10" /></svg></button>
+          </div>
           {connecting ? (
             <div className="side-list pad">
               <button className="back" onClick={() => setConnecting(false)}>← Back</button>
               <ConnectHelp name={name} auth={auth} />
               {admin && <Invite />}
             </div>
-          ) : <Messenger key={sel} sel={sel} needs={needs} snap={snap} live={at === null} now={at ?? now} read={read} onSelect={select} say={say} />}
+          ) : <Messenger sel={sel} needs={needs} snap={snap} live={at === null} now={at ?? now} read={read} onSelect={select} say={say} />}
         </aside>
       </div>
     </div>

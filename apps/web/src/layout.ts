@@ -2,8 +2,8 @@
 import type { Link, Node } from './model.ts'
 
 export type Point = { x: number; y: number }
-export type Place = { pos: Record<string, Point>; rings: Record<string, number>; w: number; h: number } // rings: the radius around each person
-type Group = { hub?: string; ids: string[] } // a person in the middle, their agents around them
+export type Place = { pos: Record<string, Point>; rings: Record<string, number>; w: number; h: number } // rings: the radius around each hub
+type Group = { hub?: string; ids: string[] } // a person or a project in the middle, the agents around it
 type Wire = Pick<Link, 'a' | 'b'>
 
 const GAP = 145 // between neighbours on a ring: room for a name and a wire
@@ -16,9 +16,9 @@ const ring = (k: number, r: number): Point[] => Array.from({ length: k }, (_, j)
 })
 
 // Rings in rows, choosing the row width that leaves the biggest picture on a screen of this shape.
-function pack(groups: Group[], aspect: number): Place {
+function pack(groups: Group[], aspect: number, gap: number): Place {
   const boxes = groups.map(({ hub, ids }) => {
-    const k = ids.length, r = !k || (k === 1 && !hub) ? 0 : Math.max(125, (k * GAP) / (2 * Math.PI))
+    const k = ids.length, r = !k || (k === 1 && !hub) ? 0 : Math.max(125, (k * gap) / (2 * Math.PI))
     return { hub, ids, r, at: ring(k, r), w: 2 * r + 2 * SIDE, h: 2 * r + TOP + BOTTOM }
   })
   const total = boxes.reduce((s, b) => s + b.w, 0)
@@ -79,22 +79,22 @@ function mess(pos: Place['pos'], wires: Wire[], ids: string[]): number {
   return cost
 }
 
-// Each person sits in the middle of their agents. Seats and rings are swapped around for as long as that untangles the wires.
-export function layout(nodes: Node[], links: Wire[], aspect: number): Place {
+// Each person (or project) sits in the middle of their agents. Seats and rings are swapped around for as long as that untangles the wires.
+export function layout(nodes: Node[], links: Wire[], aspect: number, gap = GAP): Place {
   if (!nodes.length) return { pos: {}, rings: {}, w: 1, h: 1 }
   const ids = nodes.map((n) => n.id), known = new Set(ids)
   const wires = links.filter((l) => l.a !== l.b && known.has(l.a) && known.has(l.b)).sort((p, q) => (p.a + p.b < q.a + q.b ? -1 : 1))
   let groups: Group[] = [...new Set(nodes.map((n) => n.group))].sort().map((g) => {
     const all = nodes.filter((n) => n.group === g)
-    return { hub: all.find((n) => n.person)?.id, ids: all.filter((n) => !n.person).map((n) => n.id).sort() }
+    return { hub: all.find((n) => n.hub)?.id, ids: all.filter((n) => !n.hub).map((n) => n.id).sort() }
   })
-  let best = pack(groups, aspect), cost = mess(best.pos, wires, ids)
+  let best = pack(groups, aspect, gap), cost = mess(best.pos, wires, ids)
   // shortcut: a fixed work budget, so a very large board stays quick but less tidy; use a real graph layout if boards pass ~60 agents.
   let budget = 6e6
   const price = wires.length * (wires.length / 2 + ids.length) + 1
   const attempt = (next: Group[]) => {
     if ((budget -= price) < 0) return false
-    const p = pack(next, aspect), c = mess(p.pos, wires, ids)
+    const p = pack(next, aspect, gap), c = mess(p.pos, wires, ids)
     if (c >= cost - 1) return false
     groups = next; best = p; cost = c
     return true
@@ -126,8 +126,9 @@ export function along(c: Curve, t: number): Point {
   return { x: a * c[0] + b * c[2] + d * c[4] + e * c[6], y: a * c[1] + b * c[3] + d * c[5] + e * c[7] }
 }
 
+// tiles: people and projects, and how far their name reaches below them.
 // The bend that keeps a wire off everyone else's dot and name, unless that takes a big detour: crossing one name beats leaving the board.
-export function route(a: string, b: string, pos: Place['pos'], rings: Place['rings'] = {}): number {
+export function route(a: string, b: string, pos: Place['pos'], tiles: Record<string, number> = {}): number {
   let best = 0, least = Infinity
   const all = Object.values(pos), top = Math.min(...all.map((p) => p.y)) - 40, bottom = Math.max(...all.map((p) => p.y)) + 70
   const short = Math.hypot(pos[a].x - pos[b].x, pos[a].y - pos[b].y) < 320 // a wide bow on a long wire leaves the board
@@ -140,10 +141,10 @@ export function route(a: string, b: string, pos: Place['pos'], rings: Place['rin
       for (const id in pos) {
         if (id === a || id === b) continue
         const dx = Math.abs(m.x - pos[id].x), dy = m.y - pos[id].y
-        if (id in rings ? dx < 32 && dy > -32 && dy < 46 : Math.hypot(dx, dy) < 18 || (dx < 50 && dy > 10 && dy < 34)) hit.add(id)
+        if (id in tiles ? dx < tiles[id] * 0.7 && dy > -32 && dy < tiles[id] : Math.hypot(dx, dy) < 18 || (dx < 50 && dy > 10 && dy < 34)) hit.add(id)
       }
     }
-    const cost = [...hit].reduce((n, id) => n + (id in rings ? 3 : 1), 0) + Math.abs(bend) * 4 + (out ? 4 : 0)
+    const cost = [...hit].reduce((n, id) => n + (id in tiles ? 3 : 1), 0) + Math.abs(bend) * 4 + (out ? 4 : 0)
     if (cost < least) { least = cost; best = bend }
     if (!hit.size && !out) break
   }

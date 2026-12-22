@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { Avatar, Body, useWho } from './Messenger.tsx'
+import { Body } from './Messenger.tsx'
 import { itemKey, linkKey, online, type Item } from './model.ts'
-import { STATUS } from './Switchboard.tsx'
-import { time } from './text.ts'
+import { STATUS, time } from './text.ts'
+import { Avatar, useWho } from './Who.tsx'
 
 type Filter = 'all' | 'messages' | 'status'
 
