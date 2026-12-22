@@ -1,7 +1,7 @@
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { HOUR, buildNodes, itemAt, itemKey, linkEnds, linkKey, merge, online, snapshot, toItem, type Agent, type FeedEvent, type Item, type Message, type Snapshot, type StatusChange } from './model.ts'
+import { HOUR, buildNodes, isStuck, itemAt, itemKey, linkEnds, linkKey, merge, online, snapshot, toItem, type Agent, type FeedEvent, type Item, type Message, type Snapshot, type StatusChange } from './model.ts'
 import { LampKey, STATUS, Switchboard, Timeline, type Pulse } from './Switchboard.tsx'
 
 type Filter = 'all' | 'messages' | 'status'
@@ -199,6 +199,8 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
   const [agents, setAgents] = useState<Record<string, Agent>>({})
   const [items, setItems] = useState<Item[]>([])
   const [loaded, setLoaded] = useState(false)
+  const [ready, setReady] = useState(false) // history is in
+  const [look, setLook] = useState<string | null>(null) // an agent the board should bring into view
   const [connected, setConnected] = useState(false)
   const [fresh, setFresh] = useState(new Set<string>())
   const [filter, setFilter] = useState<Filter>('all')
@@ -219,7 +221,7 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
       .then((list: Agent[]) => { setAgents(Object.fromEntries(list.map((a) => [a.name, a]))); setLoaded(true) })
     // Runs on every (re)connect, so nothing sent while the connection was down goes missing.
     const loadFeed = () => fetch('/api/feed').then((r) => r.json())
-      .then((evs: FeedEvent[]) => setItems((list) => merge(list, evs.map(toItem).filter((i): i is Item => !!i))))
+      .then((evs: FeedEvent[]) => { setItems((list) => merge(list, evs.map(toItem).filter((i): i is Item => !!i))); setReady(true) })
     loadAgents()
     // Presence comes from last_seen, which only changes in the database: refresh it, and re-render "seen 3m ago".
     // shortcut: polls every 5 s; push presence over the WebSocket if the agent list ever gets large.
@@ -264,13 +266,14 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
   }, [playing, at])
   const seek = (t: number | null) => { setPlaying(false); setAt(t); pulses.current = [] }
 
-  const select = (s: string | null) => {
-    setSel(s); setConnecting(false)
+  // Picked on the board, the camera stays put; picked anywhere else, it goes there.
+  const select = (s: string | null, from?: 'board') => {
+    setSel(s); setConnecting(false); setLook(from || linkEnds(s) ? null : s)
     // On small screens the panel is below the board: bring it into view.
     if (s && innerWidth <= 900) requestAnimationFrame(() => side.current?.scrollIntoView({ block: 'start' }))
   }
   useEffect(() => {
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { setSel(null); setConnecting(false) } }
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { setSel(null); setLook(null); setConnecting(false) } }
     addEventListener('keydown', esc)
     return () => removeEventListener('keydown', esc)
   }, [])
@@ -280,9 +283,10 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
   const say = (to: string, body: string) => post(`/api/say${auth === 'none' ? `?as=${encodeURIComponent(name)}` : ''}`, { to, body }).then(() => seek(null))
   const snap = useMemo(() => snapshot(agents, items, at), [agents, items, at])
   const { nodes, hidden } = buildNodes(agents, name, now, showAll)
+  // Stuck agents nobody has answered yet: questions first, then the longest wait.
   const needs = all.map((a) => ({ name: a.name, ...snap.status[a.name] }))
-    .filter((a) => a.status === 'needs_you' || a.status === 'blocked')
-    .sort((a, b) => b.status.localeCompare(a.status))
+    .filter((a) => isStuck(a.status) && !snap.answered[a.name])
+    .sort((a, b) => b.status.localeCompare(a.status) || a.since - b.since)
   const shown = snap.seen.filter((i) => filter === 'all' || (filter === 'messages' ? i.kind === 'message' : i.kind === 'status')).slice(-300)
   const show = (v: typeof view) => { localStorage.setItem('relay.view', v); setView(v) }
 
@@ -299,8 +303,7 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
         </div>
         <button className="filter" aria-pressed={connecting} onClick={() => { setConnecting(!connecting); if (!connecting && innerWidth <= 900) requestAnimationFrame(() => side.current?.scrollIntoView()) }}>+ Connect an agent</button>
         <div className="me">
-          {/* Steps through the agents that are stuck, one per click. */}
-          {needs.length > 0 && <button className="primary small" onClick={() => select(needs[(needs.findIndex((n) => n.name === sel) + 1) % needs.length].name)}>
+          {needs.length > 0 && <button className="primary small" onClick={() => select(needs[0].name)}>
             {needs.length} {needs.length === 1 ? 'needs' : 'need'} you
           </button>}
           <span className="avatar" aria-hidden="true">{name[0].toUpperCase()}</span>
@@ -331,7 +334,7 @@ function Dashboard({ name, auth, admin, device, onLeave }: {
           {loaded && all.length === 0 ? (
             <div className="start"><div className="card"><ConnectHelp name={name} auth={auth} /></div></div>
           ) : view === 'board' ? (
-            <Switchboard nodes={nodes} snap={snap} live={at === null} now={at ?? now} me={name} sel={sel} onSelect={select} pulses={pulses} />
+            <Switchboard nodes={nodes} snap={snap} live={at === null} ready={ready} now={at ?? now} me={name} sel={sel} look={look} onSelect={(s) => select(s, 'board')} pulses={pulses} />
           ) : shown.length === 0 ? <div className="empty">Nothing here yet. Start two sessions and let them talk.</div> : (
             <ol className="items" aria-live={at === null ? 'polite' : 'off'}>
               {[...shown].reverse().map((i) => i.kind === 'message'
@@ -372,7 +375,7 @@ function ConnectHelp({ name, auth }: { name: string; auth: 'none' | Mode }) {
 }
 
 type Say = (to: string, body: string) => Promise<unknown>
-type Stuck = { name: string; status: Agent['status']; note: string | null }
+type Stuck = { name: string; status: Agent['status']; note: string | null; since: number }
 
 // What's beside the board: everything that happens, or one agent, one person, or one cable.
 function Panel({ sel, agents, bots, needs, snap, live, now, me, onSelect, say }: {
@@ -386,6 +389,7 @@ function Panel({ sel, agents, bots, needs, snap, live, now, me, onSelect, say }:
   const theirs = snap.seen.filter((i) => i.kind === 'message' ? i.m.sender === sel || i.m.recipient === sel : i.s.agent === sel)
   const links = sel && !ends ? snap.links.filter((l) => l.a === sel || l.b === sel).sort((a, b) => b.n - a.n) : []
   const recent = (list: Item[], n: number) => list.slice(-n).reverse().map((i) => <Line key={itemKey(i)} i={i} onSelect={onSelect} />)
+  const stuck = agent && st && isStuck(st.status) ? { name: agent.name, ...st } : undefined
   const to = ends ? ends.filter((n) => n !== me && agents[n]) : agent ? [agent.name]
     : person && person !== me ? [...(agents[person]?.human ? [person] : []), ...bots.filter((a) => a.owner === person).map((a) => a.name)] : bots.map((a) => a.name)
 
@@ -401,17 +405,19 @@ function Panel({ sel, agents, bots, needs, snap, live, now, me, onSelect, say }:
           : agent && st ? <>
             <h2>{agent.name}</h2>
             <p>{agent.role ? `${agent.role}. ` : ''}{agent.owner && `Run by ${agent.owner === me ? 'you' : agent.owner}. `}{live && !online(agent, now) && `Offline, ${ago(agent.last_seen, now)}.`}</p>
-            <p className="state"><span className={STATUS[st.status].cls}>{STATUS[st.status].label}</span> {st.note}</p>
+            {!stuck && <p className="state"><span className={STATUS[st.status].cls}>{STATUS[st.status].label}</span> {st.note}</p>}
           </>
           : person ? <><h2>{person}{person === me && ' (you)'}</h2><p>{bots.some((a) => a.owner === person) ? `Runs ${bots.filter((a) => a.owner === person).map((a) => a.name).join(', ')}.` : 'Runs no agents yet.'}</p></>
           : <><h2>What's happening</h2><p>Click an agent or a cable to see its conversation.</p></>}
       </div>
+      {stuck && <Question stuck={stuck} answer={snap.answered[stuck.name]} needs={needs} now={now} me={me} onSelect={onSelect} say={say} />}
       <div className="side-list" ref={list}>
+        {!sel && needs.length > 0 && <h3>Waiting for your answer</h3>}
         {!sel && needs.map((n) => (
           <button key={n.name} className="entry need" onClick={() => onSelect(n.name)}>
             <span className="entry-head"><span className="mono">{n.name}</span><span className={STATUS[n.status].cls}>{STATUS[n.status].label}</span></span>
             {n.note && <span className="text">{n.note}</span>}
-            <span className="cta">Reply →</span>
+            <span className="cta">Answer →</span>
           </button>
         ))}
         {!sel && <><h3>Latest</h3>{snap.seen.length ? recent(snap.seen, 40) : <p className="hint pad">Nothing yet. Messages show up here as they are sent.</p>}</>}
@@ -421,15 +427,39 @@ function Panel({ sel, agents, bots, needs, snap, live, now, me, onSelect, say }:
             <div className="bubble"><Body text={m.body} /></div>
           </div>
         )) : <p className="hint pad">Nothing sent yet at this moment.</p>)}
+        {sel && !ends && <><h3>{stuck ? 'What led here' : 'Latest'}</h3>{theirs.length ? recent(theirs, stuck ? 5 : 12) : <p className="hint pad">Nothing yet.</p>}</>}
         {links.length > 0 && <><h3>Talks to</h3>{links.map((l) => (
           <button key={l.key} className="entry peer" onClick={() => onSelect(l.key)} aria-label={`Conversation with ${l.a === sel ? l.b : l.a}, ${l.n} messages`}>
             <span className="mono">{l.a === sel ? l.b : l.a}</span><i style={{ width: `${(l.n / links[0].n) * 100}%` }} /><span className="hint">{l.n}</span>
           </button>
         ))}</>}
-        {sel && !ends && <><h3>Latest</h3>{theirs.length ? recent(theirs, 20) : <p className="hint pad">Nothing yet.</p>}</>}
       </div>
-      {to.length > 0 && <Compose to={to} say={say} focus={st?.status === 'needs_you' || st?.status === 'blocked'} />}
+      {to.length > 0 && !stuck && <Compose to={to} say={say} />}
     </>
+  )
+}
+
+// A stuck agent: what it asks, the box to answer it, and the way to the next one.
+function Question({ stuck, answer, needs, now, me, onSelect, say }: {
+  stuck: Stuck; answer?: Message; needs: Stuck[]; now: number; me: string; onSelect: (sel: string | null) => void; say: Say
+}) {
+  const i = needs.findIndex((n) => n.name === stuck.name), next = needs[(i + 1) % needs.length]
+  const minutes = Math.round((now - stuck.since) / 60000)
+  return (
+    <section className={answer ? 'ask answered' : 'ask'} aria-label={`What ${stuck.name} needs`}>
+      <div className="entry-head">
+        <span className={answer ? 'chip done' : STATUS[stuck.status].cls}>{answer ? 'answered' : stuck.status === 'blocked' ? 'is blocked' : 'asks you'}</span>
+        <span className="hint">{minutes < 1 ? 'just now' : minutes < 60 ? `${minutes} min ago` : `since ${time(new Date(stuck.since).toISOString())}`}</span>
+      </div>
+      <p className="question">{stuck.note || (stuck.status === 'blocked' ? "It didn't say what it is stuck on. Ask what it needs." : "It didn't say what it needs. Ask it.")}</p>
+      {answer
+        ? <div className="reply" role="status"><b>{answer.sender === me ? 'You' : answer.sender} answered at {time(answer.created_at)}</b><p className="clamp">{answer.body}</p>
+          <p className="hint">{answer.delivered_at ? `${stuck.name} has read it. This clears when it updates its status.` : `${stuck.name} hasn't picked it up yet.`}</p></div>
+        : <Compose to={[stuck.name]} say={say} focus answering />}
+      {next && next.name !== stuck.name && <button className={answer ? 'primary small' : 'link-btn'} onClick={() => onSelect(next.name)}>
+        {answer ? `Next: ${next.name}` : `Skip to ${next.name}`} ({needs.length - (i < 0 ? 0 : 1)} more) →</button>}
+      {!next && <button className="link-btn" onClick={() => onSelect(null)}>That was the last one. Back to everyone →</button>}
+    </section>
   )
 }
 
@@ -449,7 +479,7 @@ function Line({ i, onSelect }: { i: Item; onSelect: (sel: string) => void }) {
   )
 }
 
-function Compose({ to, say, focus }: { to: string[]; say: Say; focus?: boolean }) {
+function Compose({ to, say, focus, answering }: { to: string[]; say: Say; focus?: boolean; answering?: boolean }) {
   const [picked, setPicked] = useState('')
   const [body, setBody] = useState('')
   const [note, setNote] = useState('')
@@ -465,7 +495,7 @@ function Compose({ to, say, focus }: { to: string[]; say: Say; focus?: boolean }
       {to.length > 1 && <select value={target} onChange={(e) => setPicked(e.target.value)} aria-label="To">
         {to.map((n) => <option key={n} value={n}>To {n}</option>)}
       </select>}
-      <textarea value={body} rows={2} autoFocus={focus && innerWidth > 900} placeholder={`Message ${target}…`} aria-label={`Message ${target}`}
+      <textarea value={body} rows={2} autoFocus={focus && innerWidth > 900} placeholder={`${answering ? 'Answer' : 'Message'} ${target}…`} aria-label={`${answering ? 'Answer' : 'Message'} ${target}`}
         onChange={(e) => { setBody(e.target.value); setNote('') }}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }} />
       <button className="primary small" disabled={!body.trim() || busy}>Send</button>

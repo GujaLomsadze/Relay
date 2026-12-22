@@ -97,7 +97,15 @@ for (let i = 0; i < script.length; i++) {
   if (i < statuses.length) await status(...statuses[i])
 }
 // Agents that are online pick up their mail (marks it delivered) and stay online.
-const poll = () => Promise.all(agents.filter(([n]) => !offline.has(n)).map(([n]) => call('/api/inbox', null, token[n])))
+// When a person writes to one, it answers and gets back to work.
+const last = {}
+const poll = () => Promise.all(agents.filter(([n]) => !offline.has(n)).map(async ([n]) => {
+  for (const m of await call(`/api/inbox?after=${last[n] ?? 0}`, null, token[n])) {
+    last[n] = m.id
+    if (token[m.sender]) continue
+    setTimeout(async () => { await say(n, m.sender, 'Got it, thanks. On it.'); await status(n, 'working', 'on it') }, 5000)
+  }
+}))
 await poll()
 setInterval(poll, 4000)
 

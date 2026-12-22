@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildNodes, layout, linkEnds, linkKey, merge, snapshot, type Agent, type Item } from '../src/model.ts'
+import { crossings, layout, route } from '../src/layout.ts'
+import { buildNodes, linkEnds, linkKey, merge, snapshot, type Agent, type Item } from '../src/model.ts'
 
 const now = Date.parse('2026-12-22T12:00:00Z')
 const iso = (min: number) => new Date(now + min * 60_000).toISOString()
@@ -42,16 +43,34 @@ test('nodes: people around their agents, stale agents hidden, name clashes kept 
   assert.equal(buildNodes(agents, 'guja', now, true).hidden, 0)
 })
 
-test('layout: every node inside the stage and none on top of another, from phone to wide', () => {
-  const crowd = (sizes: number[]) => buildNodes(table(...sizes.flatMap((k, g) => Array.from({ length: k }, (_, i) => agent(`g${g}-${i}`, `p${g}`)))), 'p0', now, false).nodes
-  for (const sizes of [[0], [1], [2], [5, 2, 3, 2], [12, 1], [30], [4, 4, 4, 4, 4, 4, 4, 4]]) {
-    for (const [W, H] of [[340, 520], [700, 560], [1060, 640], [1900, 1000]]) {
-      const nodes = crowd(sizes), { pos, height } = layout(nodes, 'p0', W, H), where = `${sizes} at ${W}x${H}`
-      assert.equal(Object.keys(pos).length, nodes.length)
-      const pts = Object.values(pos)
-      for (const p of pts) assert.ok(p.x >= 40 && p.x <= W - 40 && p.y >= 30 && p.y <= height - 40, `${where}: outside ${JSON.stringify(p)}`)
-      pts.forEach((p, i) => pts.slice(i + 1).forEach((q) =>
-        assert.ok(Math.abs(p.x - q.x) >= 70 || Math.abs(p.y - q.y) >= 74, `${where}: overlap ${JSON.stringify([p, q])}`)))
-    }
+test('a stuck agent counts as answered once a person writes to it, until it gets stuck again', () => {
+  const human = agent('guja', 'guja', { human: true })
+  const items = [msg(1, 'b', 'a', -4, null), msg(2, 'guja', 'a', -3, null)]
+  const stuck = (min: number) => table(agent('a', 'guja', { status: 'needs_you', status_at: iso(min) }), agent('b', 'guja'), human)
+  assert.equal(snapshot(stuck(-5), items, null).answered.a.id, 2)
+  assert.deepEqual(snapshot(stuck(-1), items, null).answered, {}, 'asked again after the answer')
+  assert.deepEqual(snapshot(stuck(-5), items.slice(0, 1), null).answered, {}, 'another agent writing is not an answer')
+})
+
+const crowd = (sizes: number[]) => buildNodes(table(...sizes.flatMap((k, g) => Array.from({ length: k }, (_, i) => agent(`g${g}-${i}`, `p${g}`)))), 'p0', now, false).nodes
+const wire = (a: string, b: string) => ({ a, b })
+
+test('layout: everything on the board, nothing on top of anything else, the same every time', () => {
+  for (const sizes of [[0], [1], [2], [5, 2, 3, 2], [12, 1], [30], [4, 4, 4, 4, 4, 4, 4, 4]]) for (const aspect of [0.6, 1, 1.7]) {
+    const nodes = crowd(sizes), wires = nodes.slice(1).map((n, i) => wire(nodes[(i * 7) % (i + 1)].id, n.id))
+    const { pos, w, h } = layout(nodes, wires, aspect), pts = Object.values(pos), where = `${sizes} at ${aspect}`
+    assert.equal(pts.length, nodes.length)
+    for (const p of pts) assert.ok(p.x >= 75 && p.x <= w - 75 && p.y >= 30 && p.y <= h - 70, `${where}: outside`)
+    pts.forEach((p, i) => pts.slice(i + 1).forEach((q) => assert.ok(Math.abs(p.x - q.x) >= 100 || Math.abs(p.y - q.y) >= 74, `${where}: overlap ${JSON.stringify([p, q])}`)))
+    assert.deepEqual(layout([...nodes].reverse(), [...wires].reverse(), aspect).pos, pos, `${where}: not repeatable`)
   }
+})
+
+test('layout untangles wires, and wires bend around lamps in their way', () => {
+  // A chain that hops across the ring in name order: drawn as named it crosses itself, reseated it needn't.
+  const nodes = crowd([6]), hops = ['g0-0', 'g0-3', 'g0-1', 'g0-4', 'g0-2', 'g0-5']
+  const wires = hops.slice(1).map((n, i) => wire(hops[i], n))
+  assert.equal(crossings(layout(nodes, wires, 1.5).pos, wires), 0)
+  assert.equal(Math.abs(route('a', 'b', { a: { x: 0, y: 0 }, b: { x: 400, y: 0 } })), 0.07)
+  assert.ok(Math.abs(route('a', 'b', { a: { x: 0, y: 0 }, b: { x: 400, y: 0 }, c: { x: 200, y: 0 } })) > 0.07)
 })
